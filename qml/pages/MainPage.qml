@@ -137,7 +137,7 @@ Page {
                 easing.type: Easing.InOutQuad
             }
 
-            onFlickFinished: {
+            onMovementEnded: {
                 var target = (contentX > width / 2) ? width : 0
                 if (contentX !== target)
                     snapAnimation.to = target, snapAnimation.start()
