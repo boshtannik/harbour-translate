@@ -63,7 +63,8 @@ Page {
         }
         contentWidth: page.width * 2
         contentHeight: height
-        flickableDirection: Flickable.HorizontalFlickable
+        // 1 = Flickable.HorizontalFlickable (enum недоступен в SFOS Qt 5).
+        flickableDirection: 1
         boundsBehavior: Flickable.StopAtBounds
 
         property int activeIndex: Math.round(contentX / width)

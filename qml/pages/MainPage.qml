@@ -126,7 +126,9 @@ Page {
             anchors.fill: parent
             contentWidth: page.width * 2
             contentHeight: height
-            flickableDirection: Flickable.HorizontalFlickable
+            // SFOS Qt 5 не отдаёт enum Flickable.HorizontalFlickable в QML:
+            // 1 — горизонтальный свайп (Flickable.HorizontalFlickable).
+            flickableDirection: 1
             boundsBehavior: Flickable.StopAtBounds
 
             property int activeIndex: Math.round(contentX / width)
