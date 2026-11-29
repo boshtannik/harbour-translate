@@ -1,0 +1,125 @@
+import QtQuick 2.6
+import Sailfish.Silica 1.0
+
+// Один из двух чатов. В пузыре — только текст языка этого чата.
+SilicaListView {
+    id: view
+
+    property string lang: ""
+    property string langA: ""
+    property string languageName: ""
+    property var messageList: []
+    property bool readOnly: false
+
+    model: messageList
+    clip: true
+    spacing: Theme.paddingMedium
+    topMargin: Theme.paddingLarge
+    bottomMargin: Theme.paddingLarge
+
+    onMessageListChanged: positionViewAtEnd()
+
+    delegate: Item {
+        id: messageItem
+        width: view.width
+        height: bubble.height + Theme.paddingMedium
+
+        property bool mine: model.speaker_lang === view.lang
+        property string bubbleText: (view.lang === view.langA)
+            ? model.original_text : model.translated_text
+        property bool speakingHere: (typeof bridge !== "undefined")
+                                    && bridge.tts_busy
+                                    && Number(bridge.speaking_id) === Number(model.id)
+
+        Column {
+            id: bubble
+            anchors {
+                left: parent.left
+                right: parent.right
+                leftMargin: mine ? Theme.horizontalPageMargin : Theme.horizontalPageMargin * 2
+                rightMargin: mine ? Theme.horizontalPageMargin * 2 : Theme.horizontalPageMargin
+            }
+            spacing: Theme.paddingSmall
+
+            Rectangle {
+                width: Math.min(parent.width, Theme.itemSizeHuge * 3)
+                height: textLabel.height + 2 * Theme.paddingMedium
+                anchors.horizontalCenter: mine ? parent.right : parent.left
+                color: mine ? Theme.rgba(Theme.highlightColor, 0.18)
+                            : Theme.rgba(Theme.secondaryHighlightColor, 0.12)
+                radius: Theme.paddingMedium
+                border.width: 1
+                border.color: Theme.rgba(Theme.highlightColor, 0.25)
+
+                Label {
+                    id: textLabel
+                    anchors {
+                        left: parent.left
+                        right: parent.right
+                        margins: Theme.paddingMedium
+                        verticalCenter: parent.verticalCenter
+                    }
+                    wrapMode: Text.Wrap
+                    color: Theme.primaryColor
+                    font.pixelSize: Theme.fontSizeMedium
+                    text: messageItem.bubbleText
+
+                    // Пока фраза обрабатывается, текст ещё пуст.
+                    BusyIndicator {
+                        anchors.centerIn: parent
+                        size: BusyIndicatorSize.Small
+                        running: model.state === "processing"
+                        visible: running
+                    }
+                }
+            }
+
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: Theme.paddingMedium
+                visible: !view.readOnly && model.state === "ready" && (typeof bridge !== "undefined")
+
+                IconButton {
+                    width: Theme.itemSizeSmall
+                    height: Theme.itemSizeSmall
+                    icon.source: messageItem.speakingHere
+                        ? "image://theme/icon-m-stop"
+                        : "image://theme/icon-m-speaker-on"
+                    icon.sourceSize.width: Theme.iconSizeSmall
+                    icon.sourceSize.height: Theme.iconSizeSmall
+
+                    onClicked: {
+                        if (messageItem.speakingHere) {
+                            app.stopSpeaking()
+                        } else {
+                            app.armPlayback()
+                            bridge.speak(String(model.id), view.lang)
+                        }
+                    }
+
+                    BusyIndicator {
+                        anchors.centerIn: parent
+                        size: BusyIndicatorSize.Small
+                        running: messageItem.speakingHere
+                        visible: running
+                    }
+                }
+            }
+
+            Label {
+                width: parent.width
+                visible: model.state === "failed"
+                wrapMode: Text.Wrap
+                color: "#ff6b6b"
+                font.pixelSize: Theme.fontSizeExtraSmall
+                text: model.error
+            }
+        }
+    }
+
+    ViewPlaceholder {
+        enabled: messageList.length === 0
+        text: qsTr("No messages yet")
+        hintText: view.readOnly ? "" : qsTr("Hold a language button below to speak")
+    }
+}

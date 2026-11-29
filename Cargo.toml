@@ -1,0 +1,38 @@
+[workspace]
+members = ["core"]
+resolver = "2"
+
+[package]
+name = "harbour-translate"
+version = "0.1.0"
+edition = "2021"
+description = "Offline voice translator for Sailfish OS (selectable language pair, whisper + OPUS-MT + piper)"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "harbour-translate"
+path = "src/main.rs"
+
+[dependencies]
+translator-core = { path = "core" }
+qmetaobject = { path = "vendor/qmetaobject-sfos-rs/qmetaobject" }
+sailors = { path = "vendor/sailors" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+log = "0.4"
+env_logger = "0.11"
+
+[features]
+default = []
+# OPUS-MT (Marian) через candle: включён в RPM-сборке, выключен для быстрых
+# host-тестов (`cargo test -p translator-core` не тянет candle).
+mt = ["translator-core/mt"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,159 @@
+import QtQuick 2.6
+import Sailfish.Silica 1.0
+import "../components"
+
+// Выбор пары языков. Список приходит из каталога ядра (bridge.languages),
+// поэтому новый язык появляется здесь без правки QML.
+Page {
+    id: page
+
+    property var langs: []
+    property int indexA: -1
+    property int indexB: -1
+    property string warning: ""
+
+    function parseLanguages() {
+        if (typeof bridge === "undefined")
+            return []
+        try {
+            return JSON.parse(bridge.languages)
+        } catch (e) {
+            console.log("LanguagePage: bad languages JSON: " + e)
+            return []
+        }
+    }
+
+    function indexOfCode(code) {
+        for (var i = 0; i < page.langs.length; i++) {
+            if (page.langs[i].code === code)
+                return i
+        }
+        return 0
+    }
+
+    Component.onCompleted: {
+        page.langs = parseLanguages()
+        indexA = indexOfCode((typeof bridge !== "undefined") ? bridge.lang_a : "")
+        indexB = indexOfCode((typeof bridge !== "undefined") ? bridge.lang_b : "")
+    }
+
+    Connections {
+        target: (typeof bridge !== "undefined") ? bridge : null
+        onLanguages_changed: {
+            page.langs = parseLanguages()
+            if (typeof bridge !== "undefined") {
+                indexA = indexOfCode(bridge.lang_a)
+                indexB = indexOfCode(bridge.lang_b)
+            }
+        }
+    }
+
+    function save() {
+        if (page.langs.length < 2 || indexA < 0 || indexB < 0)
+            return
+        var a = page.langs[indexA].code
+        var b = page.langs[indexB].code
+        if (a === b) {
+            warning = qsTr("Choose two different languages")
+            return
+        }
+        warning = ""
+        if (typeof bridge !== "undefined")
+            bridge.set_languages(a, b)
+        pageStack.pop()
+    }
+
+    SilicaFlickable {
+        anchors.fill: parent
+        contentHeight: column.height
+
+        PullDownMenu {
+            MenuItem {
+                text: qsTr("Save")
+                onClicked: page.save()
+            }
+        }
+
+        Column {
+            id: column
+            width: parent.width
+            spacing: Theme.paddingMedium
+
+            PageHeader {
+                title: qsTr("Languages")
+            }
+
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                wrapMode: Text.Wrap
+                color: Theme.secondaryColor
+                font.pixelSize: Theme.fontSizeSmall
+                text: qsTr("One phone passes between two people. Each button speaks its own language.")
+            }
+
+            SectionHeader { text: qsTr("First person") }
+
+            ComboBox {
+                id: comboA
+                width: parent.width
+                label: qsTr("Speaking")
+                currentIndex: page.indexA
+                menu: ContextMenu {
+                    Repeater {
+                        model: page.langs
+                        MenuItem { text: modelData.name }
+                    }
+                }
+                onCurrentIndexChanged: {
+                    page.indexA = currentIndex
+                    page.warning = ""
+                }
+            }
+
+            SectionHeader { text: qsTr("Second person") }
+
+            ComboBox {
+                id: comboB
+                width: parent.width
+                label: qsTr("Speaking")
+                currentIndex: page.indexB
+                menu: ContextMenu {
+                    Repeater {
+                        model: page.langs
+                        MenuItem { text: modelData.name }
+                    }
+                }
+                onCurrentIndexChanged: {
+                    page.indexB = currentIndex
+                    page.warning = ""
+                }
+            }
+
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                wrapMode: Text.Wrap
+                visible: page.warning !== ""
+                color: "#ff6b6b"
+                font.pixelSize: Theme.fontSizeSmall
+                text: page.warning
+            }
+
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                wrapMode: Text.Wrap
+                color: Theme.secondaryColor
+                font.pixelSize: Theme.fontSizeExtraSmall
+                text: qsTr("Changing languages starts a new conversation. Saved chats keep their languages.")
+            }
+
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: qsTr("Save")
+                onClicked: page.save()
+            }
+        }
+    }
+}

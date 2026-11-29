@@ -1,0 +1,36 @@
+[package]
+name = "translator-core"
+version = "0.1.0"
+edition = "2021"
+description = "Offline translation pipeline (STT → MT → TTS) — no Qt, host-testable"
+license = "MIT"
+publish = false
+
+[lib]
+name = "translator_core"
+path = "src/lib.rs"
+
+# Мини-CLI для проверки MT на телефоне: собран только с фичей `mt`.
+[[bin]]
+name = "translate-cli"
+path = "src/bin/translate-cli.rs"
+required-features = ["mt"]
+
+[dependencies]
+thiserror = "2"
+log = "0.4"
+# История чата сериализуется в JSON без Qt: это часть ядра.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# MT-слой (OPUS-MT / Marian через candle). Включается фичей `mt`.
+anyhow = { version = "1", optional = true }
+candle-core = { version = "0.11", default-features = false, optional = true }
+candle-nn = { version = "0.11", default-features = false, optional = true }
+candle-transformers = { version = "0.11", default-features = false, optional = true }
+# `fancy-regex` — чистый Rust: на телефоне нет g++, поэтому esaxx/onig не годятся.
+tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"], optional = true }
+
+[features]
+default = []
+mt = ["dep:anyhow", "dep:candle-core", "dep:candle-nn", "dep:candle-transformers", "dep:tokenizers"]

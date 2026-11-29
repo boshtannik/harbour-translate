@@ -1,0 +1,14 @@
+# Cargo
+/target
+/core/target
+/tools/target
+Cargo.lock.bak
+
+# Build artefacts
+/third_party
+*.rpm
+*.tar.bz2
+
+# Editor / OS
+*.swp
+.DS_Store

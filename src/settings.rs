@@ -1,0 +1,334 @@
+//! Пути и настройки `harbour-translate`.
+//!
+//! Всё, что приложение ищет на диске, собрано здесь: бинарники в `/usr/libexec`,
+//! модели в `~/.local/share`, история и кэш озвучки рядом. Пути можно
+//! переопределить переменными окружения — это нужно для запуска на телефоне
+//! «из-под руки», до сборки RPM (`HT_LIBEXEC`, `HT_MODELS`, `HT_SHARED_MODELS`).
+//!
+//! Пользователь выбирает **языки**, а не модели: каталог сам решает, какие
+//! файлы нужны для выбранной пары. Настройка хранит только пару и число потоков.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+use serde::{Deserialize, Serialize};
+use translator_core::catalog;
+
+/// Куда ставится «тяжёлое» (бинарники и данные моделей).
+pub const LIBEXEC: &str = "/usr/libexec/harbour-translate";
+
+/// Настройки приложения (без имён моделей — только языки).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Settings {
+    /// Язык первой кнопки.
+    #[serde(default = "default_lang_a")]
+    pub lang_a: String,
+    /// Язык второй кнопки.
+    #[serde(default = "default_lang_b")]
+    pub lang_b: String,
+    /// Потоков для whisper-cli (0 — по числу ядер).
+    #[serde(default)]
+    pub threads: u32,
+}
+
+fn default_lang_a() -> String {
+    "ru".into()
+}
+fn default_lang_b() -> String {
+    "en".into()
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let (a, b) = suggested_languages();
+        Self {
+            lang_a: a,
+            lang_b: b,
+            threads: 0,
+        }
+    }
+}
+
+/// Стартовая пара: язык системы (если поддерживается) + английский.
+///
+/// Это только значение по умолчанию на первом запуске; его можно заменить
+/// из списка языков. Никакая пара не зашита в конвейер.
+pub fn suggested_languages() -> (String, String) {
+    let locale = ["LC_ALL", "LC_LANG", "LANG"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+        .unwrap_or_default();
+    let code = locale
+        .split(|c: char| c == '.' || c == '_' || c == '-' || c == ':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if catalog::is_valid_pair(&code, "en") {
+        return (code, "en".into());
+    }
+    if catalog::is_valid_pair(&code, "ru") {
+        return (code, "ru".into());
+    }
+    ("ru".into(), "en".into())
+}
+
+/// Каталог, куда приложение складывает скачанные модели
+/// (`~/.local/share/harbour-translate/models`).
+pub fn models_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("HT_MODELS") {
+        return PathBuf::from(dir);
+    }
+    data_home().join("harbour-translate/models")
+}
+
+/// Общие каталоги моделей: чужие приложения, где может лежать то же самое.
+///
+/// `harbour-opencode` качает whisper/piper для своих задач; если модель уже
+/// там, мы её не копируем и не качаем заново — читаем на месте (только чтение,
+/// ничего не трогаем и не удаляем).
+pub fn shared_models_dirs() -> Vec<PathBuf> {
+    if let Some(dir) = std::env::var_os("HT_SHARED_MODELS") {
+        return vec![PathBuf::from(dir)];
+    }
+    vec![data_home().join("harbour-opencode/models")]
+}
+
+/// Все каталоги, где ищем модель (свой — первым: он наш и обновляется нами).
+pub fn model_search_dirs() -> Vec<PathBuf> {
+    let own = models_dir();
+    let mut dirs = vec![own.clone()];
+    for dir in shared_models_dirs() {
+        if dir != own {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+/// Готовый каталог модели: свой, если модель полная, иначе общий
+/// (`harbour-opencode`), иначе `None`.
+pub fn find_model(id: &str) -> Option<PathBuf> {
+    locate_model(id).map(|found| found.dir)
+}
+
+/// Найти модель целиком: каталог + пути всех файлов (первый — главный).
+///
+/// Совпадение по `id` — это частный случай: у общих моделей бывают другие
+/// имена каталогов и файлов, они выписаны в [`catalog::ModelFile::shared`].
+pub fn locate_model(id: &str) -> Option<catalog::ModelLocation> {
+    let model = catalog::by_id(id)?;
+    let root = models_dir();
+    let found = model.locate(&model_search_dirs())?;
+    if !found.dir.starts_with(&root) {
+        note_shared_use(model, &found.dir);
+    }
+    Some(found)
+}
+
+/// Сказать в лог, что модель взята у другого приложения.
+///
+/// Один раз на модель за запуск: [`locate_model`] зовут и при проверке
+/// «чего не хватает», и перед каждой фразой — иначе лог пухнет одинаковыми
+/// строками.
+fn note_shared_use(model: &'static catalog::ModelFile, dir: &Path) {
+    static LOGGED: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let logged = LOGGED.get_or_init(Default::default);
+    let first = logged
+        .lock()
+        .map(|mut set| set.insert(model.id))
+        .unwrap_or(true);
+    if first {
+        log::info!(
+            "models: {} берём из общего каталога {}",
+            model.id,
+            dir.display()
+        );
+    }
+}
+
+/// Каталог кэша (`~/.cache/harbour-translate`): логи, запись и озвучка.
+pub fn cache_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    base.join("harbour-translate")
+}
+
+/// Каталог настроек и истории (`~/.config/harbour-translate`).
+pub fn config_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    base.join("harbour-translate")
+}
+
+fn data_home() -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+}
+
+/// Каталог бинарников (whisper-cli, piper).
+pub fn libexec_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("HT_LIBEXEC") {
+        return PathBuf::from(dir);
+    }
+    PathBuf::from(LIBEXEC)
+}
+
+/// Каталог конкретной модели: свой, если она скачана, иначе общий
+/// (`harbour-opencode`), иначе — путь, куда её надо скачать.
+pub fn model_dir(id: &str) -> PathBuf {
+    find_model(id).unwrap_or_else(|| models_dir().join(id))
+}
+
+/// Файл сохранённых диалогов (история живет рядом с настройками).
+pub fn history_file() -> PathBuf {
+    config_dir().join("chats.json")
+}
+
+/// Первый ли это запуск (нет сохранённых настроек).
+pub fn is_first_run() -> bool {
+    !config_dir().join("settings.json").is_file()
+}
+
+impl Settings {
+    /// Прочитать настройки (или значения по умолчанию, если файла нет).
+    pub fn load() -> Self {
+        let path = config_dir().join("settings.json");
+        let mut settings = match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str::<Self>(&text).unwrap_or_else(|e| {
+                log::warn!("settings.json: {e}; беру значения по умолчанию");
+                Settings::default()
+            }),
+            Err(_) => Settings::default(),
+        };
+        if !catalog::is_valid_pair(&settings.lang_a, &settings.lang_b) {
+            log::warn!(
+                "settings.json: неподдерживаемая пара {}-{}, беру по умолчанию",
+                settings.lang_a,
+                settings.lang_b
+            );
+            let (a, b) = suggested_languages();
+            settings.lang_a = a;
+            settings.lang_b = b;
+        }
+        settings
+    }
+
+    /// Сохранить пару языков (только после проверки в каталоге).
+    pub fn set_languages(&mut self, a: &str, b: &str) -> Result<(), String> {
+        if !catalog::is_valid_pair(a, b) {
+            return Err(format!("неподдерживаемая пара языков: {a} — {b}"));
+        }
+        self.lang_a = a.to_string();
+        self.lang_b = b.to_string();
+        self.save()
+    }
+
+    /// Записать настройки через временный файл.
+    pub fn save(&self) -> Result<(), String> {
+        let dir = config_dir();
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let path = dir.join("settings.json");
+        let tmp = dir.join("settings.json.tmp");
+        std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    }
+
+    /// Модели, нужные текущей паре языков ( whisper + перевод + два голоса ).
+    pub fn required_models(&self) -> Vec<&'static catalog::ModelFile> {
+        catalog::models_for_pair(&self.lang_a, &self.lang_b)
+    }
+
+    /// Бинарь whisper-cli.
+    pub fn whisper_bin(&self) -> PathBuf {
+        libexec_dir().join("whisper-cli")
+    }
+
+    /// Каталог piper (там же `espeak-ng-data`).
+    pub fn piper_home(&self) -> PathBuf {
+        libexec_dir().join("piper")
+    }
+
+    /// Файл многоязычной модели STT (свой или взятый из общего каталога).
+    pub fn stt_file(&self) -> PathBuf {
+        let found = locate_model(catalog::WHISPER_SMALL.id);
+        if let Some(main) = found.as_ref().and_then(|f| f.main()) {
+            return main.to_path_buf();
+        }
+        let dir = models_dir().join(catalog::WHISPER_SMALL.id);
+        let name = catalog::WHISPER_SMALL
+            .main_file()
+            .map(|f| f.filename)
+            .unwrap_or("ggml-small.bin");
+        dir.join(name)
+    }
+
+    /// Каталог модели перевода для одного шага маршрута.
+    pub fn mt_dir(&self, from: &str, to: &str) -> Result<PathBuf, String> {
+        let model = catalog::direct_model(from, to)
+            .ok_or_else(|| format!("нет модели перевода {from} → {to}"))?;
+        Ok(model_dir(model.id))
+    }
+
+    /// Голос piper: (каталог с бинарём, `.onnx`, `.onnx.json`).
+    pub fn tts_paths(&self, lang: &str) -> Result<(PathBuf, PathBuf, PathBuf), String> {
+        let voice = catalog::voice_for(lang)
+            .ok_or_else(|| format!("нет голоса для языка {lang}"))?;
+        if let Some(found) = locate_model(voice.id) {
+            if let [onnx, json, ..] = found.files.as_slice() {
+                return Ok((self.piper_home(), onnx.clone(), json.clone()));
+            }
+        }
+        // Голоса нет — путь, куда его надо скачать (для сообщения).
+        let dir = models_dir().join(voice.id);
+        let onnx_name = voice
+            .main_file()
+            .map(|f| f.filename.to_string())
+            .unwrap_or_else(|| format!("{}.onnx", voice.id));
+        let onnx = dir.join(onnx_name);
+        let mut json_name = onnx
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| format!("{}.onnx", voice.id));
+        json_name.push_str(".json");
+        Ok((self.piper_home(), onnx, dir.join(json_name)))
+    }
+
+    /// Чего не хватает для работы (человеческие имена файлов). Пусто — всё есть.
+    ///
+    /// Проверяем и бинарники, и **все** файлы моделей текущей пары: недокачанная
+    /// модель должна выглядеть как «не хватает», а не как «файл битый».
+    pub fn missing(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for bin in [self.whisper_bin(), self.piper_home().join("piper")] {
+            if !bin.exists() {
+                out.push(bin.display().to_string());
+            }
+        }
+        for model in self.required_models() {
+            if locate_model(model.id).is_some() {
+                continue;
+            }
+            let dir = models_dir().join(model.id);
+            for file in model.files {
+                let path = dir.join(file.filename);
+                if !path.exists() {
+                    out.push(path.display().to_string());
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Создать каталог, если его нет (для кэша озвучки).
+pub fn ensure_dir(path: impl AsRef<Path>) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)
+}

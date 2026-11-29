@@ -1,0 +1,410 @@
+//! Сущности чата и хранилище истории — чистый Rust, без Qt.
+//!
+//! Одна записанная фраза — это [`ChatMessage`]. Два чата (два выбранных языка)
+//! — не две копии сообщений, а два способа показать ту же самую историю: в
+//! чате A всё видно на первом языке, в чате B — на втором.
+//!
+//! История делится на сессии ([`ChatSession`]): «Новый чат» создаёт новую
+//! сессию, старые остаются в списке History.
+
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use crate::catalog;
+
+/// Другой язык пары сессии. Возвращает `""`, если `lang` не входит в пару.
+pub fn other_lang<'a>(lang: &str, a: &'a str, b: &'a str) -> &'a str {
+    if lang == a {
+        b
+    } else if lang == b {
+        a
+    } else {
+        ""
+    }
+}
+
+/// Код языка валиден для чата (есть голос и маршрут перевода).
+pub fn is_chat_lang(lang: &str) -> bool {
+    catalog::is_supported_language(lang)
+}
+
+/// Состояние сообщения: пока не готово, в обоих чатах рисуется спиннер.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageState {
+    /// Фраза записана, идёт распознавание/перевод.
+    #[default]
+    Processing,
+    /// Перевод готов.
+    Ready,
+    /// Обработка не удалась (текст ошибки в `ChatMessage::error`).
+    Failed,
+}
+
+impl MessageState {
+    /// Строка для QML.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Processing => "processing",
+            Self::Ready => "ready",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// Одна фраза диалога.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatMessage {
+    /// Уникальный в пределах истории id (он же индекс для `speak`).
+    pub id: u64,
+    /// Язык, на котором говорящий продиктовал фразу.
+    pub speaker_lang: String,
+    /// Язык собеседника.
+    pub target_lang: String,
+    /// Распознанный текст (заполняется после STT).
+    #[serde(default)]
+    pub original_text: String,
+    /// Перевод (заполняется после MT).
+    #[serde(default)]
+    pub translated_text: String,
+    /// `processing` → `ready` / `failed`.
+    #[serde(default)]
+    pub state: MessageState,
+    /// Время создания, unix-секунды.
+    #[serde(default)]
+    pub created_at: u64,
+    /// Человеческий текст ошибки (только при `state == failed`).
+    #[serde(default)]
+    pub error: String,
+}
+
+impl ChatMessage {
+    /// Новая фраза: сразу в состоянии `processing`, чтобы спиннер появился
+    /// в обоих чатах ещё до прихода первого события от движка.
+    pub fn new(id: u64, speaker_lang: &str, target_lang: &str, created_at: u64) -> Self {
+        Self {
+            id,
+            speaker_lang: speaker_lang.to_string(),
+            target_lang: target_lang.to_string(),
+            original_text: String::new(),
+            translated_text: String::new(),
+            state: MessageState::Processing,
+            created_at,
+            error: String::new(),
+        }
+    }
+
+    /// Текст фразы на языке просмотра. В пузыре показывается только он.
+    pub fn text_for(&self, view_lang: &str) -> &str {
+        if view_lang == self.speaker_lang {
+            &self.original_text
+        } else if view_lang == self.target_lang {
+            &self.translated_text
+        } else {
+            ""
+        }
+    }
+}
+
+/// Один сохранённый диалог.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatSession {
+    /// Стабильный идентификатор (`<created_at>-<id>`), приходит из QML в History.
+    pub id: String,
+    /// Когда диалог начался, unix-секунды.
+    pub created_at: u64,
+    /// Язык первой кнопки (говорящего).
+    #[serde(default = "default_lang_a")]
+    pub lang_a: String,
+    /// Язык второй кнопки (собеседника).
+    #[serde(default = "default_lang_b")]
+    pub lang_b: String,
+    /// Фразы в порядке записи.
+    #[serde(default)]
+    pub messages: Vec<ChatMessage>,
+}
+
+fn default_lang_a() -> String {
+    "ru".into()
+}
+fn default_lang_b() -> String {
+    "en".into()
+}
+
+impl ChatSession {
+    /// Пустая сессия с заданным id и парой языков.
+    pub fn new(id: String, created_at: u64, lang_a: &str, lang_b: &str) -> Self {
+        Self {
+            id,
+            created_at,
+            lang_a: lang_a.to_string(),
+            lang_b: lang_b.to_string(),
+            messages: Vec::new(),
+        }
+    }
+
+    /// Другой язык пары для этой сессии.
+    pub fn other(&self, lang: &str) -> &str {
+        other_lang(lang, &self.lang_a, &self.lang_b)
+    }
+}
+
+/// Короткая строка для списка History (без самих сообщений).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionSummary {
+    pub id: String,
+    pub created_at: u64,
+    pub message_count: usize,
+    /// Языки пары, с которой был начат диалог.
+    #[serde(default = "default_lang_a")]
+    pub lang_a: String,
+    #[serde(default = "default_lang_b")]
+    pub lang_b: String,
+    /// Первая фраза диалога (для подписи в списке).
+    #[serde(default)]
+    pub preview: String,
+}
+
+/// Вся история приложения: активный чат + сохранённые сессии.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatHistory {
+    #[serde(default)]
+    pub sessions: Vec<ChatSession>,
+    /// Id сессии, в которую пишем сейчас.
+    #[serde(default)]
+    pub active_id: String,
+    /// Счётчик id сообщений (не переиспользуется после удаления).
+    #[serde(default)]
+    pub next_message_id: u64,
+}
+
+impl Default for ChatHistory {
+    fn default() -> Self {
+        Self::new(now(), &default_lang_a(), &default_lang_b())
+    }
+}
+
+impl ChatHistory {
+    /// История с одной пустой активной сессией для выбранной пары.
+    pub fn new(created_at: u64, lang_a: &str, lang_b: &str) -> Self {
+        let id = session_id(created_at, 0);
+        Self {
+            sessions: vec![ChatSession::new(id.clone(), created_at, lang_a, lang_b)],
+            active_id: id,
+            next_message_id: 1,
+        }
+    }
+
+    /// Загрузить `chats.json`; битый/отсутствующий файл — новая история.
+    ///
+    /// Пара языков нужна только для нового файла; в старых сессиях языки
+    /// хранятся вместе с сообщениями и не меняются при смене выбора.
+    pub fn load(path: &Path, lang_a: &str, lang_b: &str) -> Self {
+        match std::fs::read_to_string(path) {
+            Ok(text) => match serde_json::from_str::<Self>(&text) {
+                Ok(mut history) => {
+                    if history.sessions.is_empty() {
+                        return Self::new(now(), lang_a, lang_b);
+                    }
+                    if !history
+                        .sessions
+                        .iter()
+                        .any(|s| s.id == history.active_id)
+                    {
+                        history.active_id = history.sessions.last().unwrap().id.clone();
+                    }
+                    history
+                }
+                Err(e) => {
+                    log::warn!("chats.json: {e}; начинаем новую историю");
+                    Self::new(now(), lang_a, lang_b)
+                }
+            },
+            Err(_) => Self::new(now(), lang_a, lang_b),
+        }
+    }
+
+    /// Сохранить через временный файл: оборванная запись не испортит историю.
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let mut tmp = path.to_path_buf();
+        tmp.set_extension("json.tmp");
+        std::fs::write(&tmp, json)?;
+        std::fs::rename(&tmp, path)
+    }
+
+    /// Активная сессия (в которую идёт запись).
+    pub fn active(&self) -> Option<&ChatSession> {
+        self.sessions.iter().find(|s| s.id == self.active_id)
+    }
+
+    /// Активная сессия для изменения.
+    pub fn active_mut(&mut self) -> Option<&mut ChatSession> {
+        let id = self.active_id.clone();
+        self.sessions.iter_mut().find(|s| s.id == id)
+    }
+
+    /// Сессия по id (для History).
+    pub fn session(&self, id: &str) -> Option<&ChatSession> {
+        self.sessions.iter().find(|s| s.id == id)
+    }
+
+    /// Сообщение по id в любой сессии (для иконки динамика).
+    pub fn message(&self, id: u64) -> Option<&ChatMessage> {
+        self.sessions
+            .iter()
+            .flat_map(|s| s.messages.iter())
+            .find(|m| m.id == id)
+    }
+
+    /// Начать новую сессию с текущей парой языков: старая остаётся в History.
+    pub fn start_session(&mut self, lang_a: &str, lang_b: &str) -> &ChatSession {
+        let created = now();
+        let id = session_id(created, self.sessions.len() as u64);
+        self.sessions
+            .push(ChatSession::new(id.clone(), created, lang_a, lang_b));
+        self.active_id = id;
+        self.sessions.last().unwrap()
+    }
+
+    /// Языки активной сессии.
+    pub fn languages(&self) -> (String, String) {
+        self.active()
+            .map(|s| (s.lang_a.clone(), s.lang_b.clone()))
+            .unwrap_or_else(|| (default_lang_a(), default_lang_b()))
+    }
+
+    /// Сменить языки текущей сессии (выбор на первом экране).
+    pub fn set_languages(&mut self, lang_a: &str, lang_b: &str) {
+        if let Some(session) = self.active_mut() {
+            session.lang_a = lang_a.to_string();
+            session.lang_b = lang_b.to_string();
+        }
+    }
+
+    /// Выдать следующий id сообщения.
+    pub fn next_message_id(&mut self) -> u64 {
+        let id = self.next_message_id;
+        self.next_message_id = self.next_message_id.saturating_add(1);
+        id
+    }
+
+    /// Найти сообщение по id в любой сессии (физобработка может закончиться
+    /// уже после того, как пользователь начал новый чат).
+    pub fn message_mut(&mut self, id: u64) -> Option<&mut ChatMessage> {
+        self.sessions
+            .iter_mut()
+            .flat_map(|s| s.messages.iter_mut())
+            .find(|m| m.id == id)
+    }
+
+    /// Список диалогов для History.
+    pub fn summaries(&self) -> Vec<SessionSummary> {
+        self.sessions
+            .iter()
+            .map(|s| SessionSummary {
+                id: s.id.clone(),
+                created_at: s.created_at,
+                message_count: s.messages.len(),
+                lang_a: s.lang_a.clone(),
+                lang_b: s.lang_b.clone(),
+                preview: s
+                    .messages
+                    .first()
+                    .map(|m| {
+                        let text = m.text_for(&m.speaker_lang);
+                        text.chars().take(60).collect()
+                    })
+                    .unwrap_or_default(),
+            })
+            .collect()
+    }
+}
+
+/// Unix-секунды; в тестах время не критично.
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default()
+}
+
+/// Id сессии, уникальный даже если две созданы в одну секунду.
+fn session_id(created: u64, salt: u64) -> String {
+    format!("{created}-{salt}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn other_lang_follows_the_selected_pair() {
+        assert_eq!(other_lang("de", "de", "es"), "es");
+        assert_eq!(other_lang("es", "de", "es"), "de");
+        assert_eq!(other_lang("fr", "de", "es"), "");
+        assert!(is_chat_lang("ru"));
+        assert!(is_chat_lang("de"));
+        assert!(!is_chat_lang("xx"));
+    }
+
+    #[test]
+    fn bubble_uses_only_the_view_language() {
+        let mut m = ChatMessage::new(1, "ru", "fr", 100);
+        m.original_text = "Привет".into();
+        m.translated_text = "Bonjour".into();
+        assert_eq!(m.text_for("ru"), "Привет");
+        assert_eq!(m.text_for("fr"), "Bonjour");
+        assert_eq!(m.text_for("de"), "");
+        assert_eq!(m.state, MessageState::Processing);
+    }
+
+    #[test]
+    fn history_roundtrip_and_new_session() {
+        let dir = std::env::temp_dir().join(format!("ht-chat-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("chats.json");
+
+        let mut history = ChatHistory::new(1000, "de", "es");
+        let id = history.next_message_id();
+        history.active_mut().unwrap().messages.push(ChatMessage::new(
+            id,
+            "de",
+            "es",
+            1001,
+        ));
+        history.save(&file).unwrap();
+
+        let loaded = ChatHistory::load(&file, "de", "es");
+        assert_eq!(loaded.sessions.len(), 1);
+        assert_eq!(loaded.active().unwrap().messages.len(), 1);
+        assert_eq!(loaded.languages(), ("de".into(), "es".into()));
+
+        let mut loaded = loaded;
+        loaded.start_session("fr", "ru");
+        assert_eq!(loaded.sessions.len(), 2);
+        assert!(loaded.active().unwrap().messages.is_empty());
+        assert_eq!(loaded.languages(), ("fr".into(), "ru".into()));
+        assert_eq!(loaded.summaries().len(), 2);
+        assert_eq!(loaded.summaries()[0].lang_a, "de");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn broken_json_gives_fresh_history() {
+        let dir = std::env::temp_dir().join(format!("ht-chat-broken-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("chats.json");
+        std::fs::write(&file, b"{oops").unwrap();
+        let history = ChatHistory::load(&file, "ru", "en");
+        assert_eq!(history.sessions.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

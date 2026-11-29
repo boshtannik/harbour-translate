@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Translate
+Name[ru]=Переводчик
+Comment=Offline voice translator (selectable language pair)
+Comment[ru]=Офлайн голосовой переводчик (выбор языков)
+Icon=harbour-translate
+Exec=harbour-translate
+
+[X-Sailjail]
+Sandboxing=Disabled
