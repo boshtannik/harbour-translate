@@ -122,7 +122,7 @@ impl Default for AppBridge {
             &settings.lang_b,
         );
         let missing = settings.missing();
-        AppBridge {
+        let mut bridge = AppBridge {
             base: Default::default(),
             status: QString::from(STATUS_IDLE),
             status_changed: Default::default(),
@@ -173,7 +173,11 @@ impl Default for AppBridge {
             missing_size: Default::default(),
             download_models: Default::default(),
             poll: Default::default(),
-        }
+        };
+        // QML читает `messages`/`history` сразу при открытии страницы; без этого
+        // первые строки были бы пустыми и JSON.parse в HistoryPage падал.
+        bridge.publish();
+        bridge
     }
 }
 
