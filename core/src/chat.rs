@@ -194,6 +194,32 @@ impl Default for ChatHistory {
 }
 
 impl ChatHistory {
+    /// Удалить диалог. Если удалили активный, активным становится последний
+    /// оставшийся; когда не осталось ни одного, создаётся чистый диалог.
+    pub fn delete_session(&mut self, id: &str, lang_a: &str, lang_b: &str) -> bool {
+        let was_active = self.active_id == id;
+        let before = self.sessions.len();
+        self.sessions.retain(|s| s.id != id);
+        if self.sessions.len() == before {
+            return false;
+        }
+        if was_active {
+            self.active_id = self
+                .sessions
+                .last()
+                .map(|s| s.id.clone())
+                .unwrap_or_default();
+        }
+        if self.sessions.is_empty() {
+            let created = now();
+            let new_id = session_id(created, 0);
+            self.sessions
+                .push(ChatSession::new(new_id.clone(), created, lang_a, lang_b));
+            self.active_id = new_id;
+        }
+        true
+    }
+
     /// История с одной пустой активной сессией для выбранной пары.
     pub fn new(created_at: u64, lang_a: &str, lang_b: &str) -> Self {
         let id = session_id(created_at, 0);
@@ -419,6 +445,25 @@ mod tests {
         assert_eq!(loaded.summaries()[0].lang_a, "de");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_a_session_keeps_a_valid_active_chat() {
+        let mut history = ChatHistory::new(1000, "ru", "en");
+        let first = history.active().unwrap().id.clone();
+        history.start_session("de", "fr");
+        let second = history.active().unwrap().id.clone();
+
+        assert!(history.delete_session(&second, "ru", "en"));
+        assert_eq!(history.sessions.len(), 1);
+        assert_eq!(history.active().unwrap().id, first);
+
+        assert!(history.delete_session(&first, "ru", "en"));
+        assert_eq!(history.sessions.len(), 1);
+        assert!(history.active().unwrap().messages.is_empty());
+        assert_eq!(history.languages(), ("ru".into(), "en".into()));
+
+        assert!(!history.delete_session("missing", "ru", "en"));
     }
 
     #[test]

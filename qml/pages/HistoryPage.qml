@@ -62,6 +62,8 @@ Page {
         delegate: ListItem {
             id: item
             width: list.width
+
+            RemorseItem { id: remorse }
             // Три строки не помещаются в itemSizeLarge: без этого они
             // заезжают на соседние элементы списка.
             contentHeight: infoColumn.height + 2 * Theme.paddingMedium
@@ -73,6 +75,16 @@ Page {
                 MenuItem {
                     text: qsTr("Rename / note")
                     onClicked: app.openRename(modelData.id, modelData.title || "")
+                }
+                MenuItem {
+                    text: qsTr("Delete")
+                    onClicked: {
+                        var id = modelData.id
+                        remorse.execute(item, qsTr("Deleting conversation"), function() {
+                            if (typeof bridge !== "undefined")
+                                bridge.delete_session(id)
+                        })
+                    }
                 }
             }
 

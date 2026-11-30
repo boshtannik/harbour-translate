@@ -107,6 +107,8 @@ pub struct AppBridge {
     new_chat: qt_method!(fn(&mut self)),
     /// Пометка/название диалога из History.
     rename_session: qt_method!(fn(&mut self, id: QString, title: QString)),
+    /// Удалить диалог из History.
+    delete_session: qt_method!(fn(&mut self, id: QString)),
     clear: qt_method!(fn(&mut self)),
     history_messages: qt_method!(fn(&self, id: QString) -> QString),
     missing_models: qt_method!(fn(&mut self) -> QString),
@@ -170,6 +172,7 @@ impl Default for AppBridge {
             cancel: Default::default(),
             new_chat: Default::default(),
             rename_session: Default::default(),
+            delete_session: Default::default(),
             clear: Default::default(),
             history_messages: Default::default(),
             missing_models: Default::default(),
@@ -366,6 +369,19 @@ impl AppBridge {
             return;
         }
         let _ = self.chat.save(&settings::history_file());
+        self.publish();
+    }
+
+    /// Удалить диалог из History. Активный заменяется последним оставшимся.
+    fn delete_session(&mut self, id: QString) {
+        let id = id.to_string();
+        let lang_a = self.settings.lang_a.clone();
+        let lang_b = self.settings.lang_b.clone();
+        if !self.chat.delete_session(&id, &lang_a, &lang_b) {
+            return;
+        }
+        let _ = self.chat.save(&settings::history_file());
+        self.set_error("");
         self.publish();
     }
 
