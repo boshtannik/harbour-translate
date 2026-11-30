@@ -62,16 +62,21 @@ Page {
         delegate: ListItem {
             id: item
             width: list.width
-            contentHeight: Theme.itemSizeLarge
+            // Три строки не помещаются в itemSizeLarge: без этого они
+            // заезжают на соседние элементы списка.
+            contentHeight: infoColumn.height + 2 * Theme.paddingMedium
 
             onClicked: app.openHistoryChat(modelData.id)
 
             Column {
+                id: infoColumn
                 anchors {
                     left: parent.left
                     right: parent.right
-                    margins: Theme.horizontalPageMargin
-                    verticalCenter: parent.verticalCenter
+                    top: parent.top
+                    leftMargin: Theme.horizontalPageMargin
+                    rightMargin: Theme.horizontalPageMargin
+                    topMargin: Theme.paddingMedium
                 }
                 spacing: Theme.paddingSmall
 

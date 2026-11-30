@@ -24,12 +24,21 @@ SilicaListView {
         width: view.width
         height: bubble.height + Theme.paddingMedium
 
-        property bool mine: model.speaker_lang === view.lang
-        property string bubbleText: (view.lang === view.langA)
-            ? model.original_text : model.translated_text
+        // В SFOS Qt 5.6 роли JS-массива надёжнее читать через modelData.
+        // `model` оставляем как запасной вариант.
+        property var itemData: (typeof modelData !== "undefined" && modelData !== null)
+                               ? modelData : model
+        property bool mine: itemData.speaker_lang === view.lang
+        property string bubbleText: {
+            var text = (view.lang === view.langA)
+                ? (itemData.original_text || "") : (itemData.translated_text || "")
+            if (text !== "")
+                return text
+            return itemData.state === "failed" ? qsTr("Failed") : ""
+        }
         property bool speakingHere: (typeof bridge !== "undefined")
                                     && bridge.tts_busy
-                                    && Number(bridge.speaking_id) === Number(model.id)
+                                    && Number(bridge.speaking_id) === Number(itemData.id)
 
         Column {
             id: bubble
@@ -68,7 +77,7 @@ SilicaListView {
                     BusyIndicator {
                         anchors.centerIn: parent
                         size: BusyIndicatorSize.Small
-                        running: model.state === "processing"
+                        running: itemData.state === "processing"
                         visible: running
                     }
                 }
@@ -77,7 +86,7 @@ SilicaListView {
             Row {
                 anchors.horizontalCenter: parent.horizontalCenter
                 spacing: Theme.paddingMedium
-                visible: !view.readOnly && model.state === "ready" && (typeof bridge !== "undefined")
+                visible: !view.readOnly && itemData.state === "ready" && (typeof bridge !== "undefined")
 
                 IconButton {
                     width: Theme.itemSizeSmall
@@ -93,7 +102,7 @@ SilicaListView {
                             app.stopSpeaking()
                         } else {
                             app.armPlayback()
-                            bridge.speak(String(model.id), view.lang)
+                            bridge.speak(String(itemData.id), view.lang)
                         }
                     }
 
@@ -108,11 +117,11 @@ SilicaListView {
 
             Label {
                 width: parent.width
-                visible: model.state === "failed"
+                visible: itemData.state === "failed"
                 wrapMode: Text.Wrap
                 color: "#ff6b6b"
                 font.pixelSize: Theme.fontSizeExtraSmall
-                text: model.error
+                text: itemData.error || ""
             }
         }
     }
