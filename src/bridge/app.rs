@@ -520,10 +520,23 @@ impl AppBridge {
             }
             WorkerEvent::Failed { id, error } => {
                 log::warn!("bridge: failed: {error}");
+                // Пользователь не должен видеть пути к файлам. Если не хватает
+                // файлов перевода, показываем понятный текст и заново включаем
+                // баннер подготовки с кнопкой «Продолжить».
+                let missing_file = error.contains("Нет такого файла")
+                    || error.contains("No such file")
+                    || error.contains("os error 2");
+                let user_error = if missing_file {
+                    let _ = self.missing_models();
+                    "Не хватает файлов для перевода. Подключитесь к сети и нажмите «Продолжить»."
+                        .to_string()
+                } else {
+                    error.clone()
+                };
                 if let Some(id) = id {
                     if let Some(message) = self.chat.message_mut(id) {
                         message.state = MessageState::Failed;
-                        message.error = error.clone();
+                        message.error = user_error.clone();
                         let _ = self.chat.save(&settings::history_file());
                         self.publish();
                     }
@@ -534,7 +547,7 @@ impl AppBridge {
                 self.speaking_id_changed();
                 self.dl_busy = false;
                 self.dl_busy_changed();
-                self.set_error(&error);
+                self.set_error(&user_error);
                 self.set_status(STATUS_ERROR);
                 self.set_stage("idle");
             }

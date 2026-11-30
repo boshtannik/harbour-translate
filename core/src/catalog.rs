@@ -570,7 +570,12 @@ pub fn models_for_pair(a: &str, b: &str) -> Vec<&'static ModelFile> {
         }
     };
     push(&WHISPER_SMALL);
-    for (from, to) in translation_route(a, b) {
+    // Разговор идёт в обе стороны: нужен перевод и a → b, и b → a.
+    // Раньше брался только прямой маршрут, поэтому en → ru не скачивался.
+    for (from, to) in translation_route(a, b)
+        .into_iter()
+        .chain(translation_route(b, a))
+    {
         if let Some(model) = direct_model(from, to) {
             push(model);
         }
@@ -619,13 +624,20 @@ mod tests {
         let ids: Vec<&str> = models.iter().map(|m| m.id).collect();
         assert!(ids.contains(&"whisper-small"));
         assert!(ids.contains(&"opus-mt-ru-en"));
+        assert!(ids.contains(&"opus-mt-tiny-en-ru"));
         assert!(ids.contains(&"opus-mt-tiny-en-de"));
+        assert!(ids.contains(&"opus-mt-tiny-de-en"));
         assert!(ids.contains(&"ru_RU-irina-medium"));
         assert!(ids.contains(&"de_DE-mls-medium"));
-        assert_eq!(ids.len(), 5);
+        assert_eq!(ids.len(), 7);
+
+        let ru_en = models_for_pair("ru", "en");
+        assert!(ru_en.iter().any(|m| m.id == "opus-mt-ru-en"));
+        assert!(ru_en.iter().any(|m| m.id == "opus-mt-tiny-en-ru"));
 
         let en_fr = models_for_pair("en", "fr");
         assert!(en_fr.iter().any(|m| m.id == "opus-mt-tiny-en-fr"));
+        assert!(en_fr.iter().any(|m| m.id == "opus-mt-tiny-fr-en"));
         assert!(!en_fr.iter().any(|m| m.id == "opus-mt-ru-en"));
     }
 

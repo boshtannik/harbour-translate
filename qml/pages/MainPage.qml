@@ -9,6 +9,29 @@ Page {
     property var messagesB: []
     property string missingSize: ""
 
+    // Должна быть функцией Page: обработчики ниже вызывают её как page.rebuild().
+    function rebuild() {
+        if (typeof bridge === "undefined")
+            return
+        var items = []
+        try {
+            items = JSON.parse(bridge.messages)
+        } catch (e) {
+            items = []
+        }
+        var a = []
+        var b = []
+        for (var i = 0; i < items.length; i++) {
+            var m = items[i]
+            if (m.speaker_lang === bridge.lang_a || m.target_lang === bridge.lang_a)
+                a.push(m)
+            if (m.speaker_lang === bridge.lang_b || m.target_lang === bridge.lang_b)
+                b.push(m)
+        }
+        messagesA = a
+        messagesB = b
+    }
+
     // Меню приложения должно быть внутри SilicaFlickable — иначе Silica его не покажет.
     SilicaFlickable {
         id: content
@@ -31,28 +54,6 @@ Page {
         onMessages_changed: page.rebuild()
         onLanguages_changed: page.rebuild()
         onNeeds_setup_changed: page.missingSize = bridge.missing_size()
-    }
-
-    function rebuild() {
-        if (typeof bridge === "undefined")
-            return
-        var items = []
-        try {
-            items = JSON.parse(bridge.messages)
-        } catch (e) {
-            items = []
-        }
-        var a = []
-        var b = []
-        for (var i = 0; i < items.length; i++) {
-            var m = items[i]
-            if (m.speaker_lang === bridge.lang_a || m.target_lang === bridge.lang_a)
-                a.push(m)
-            if (m.speaker_lang === bridge.lang_b || m.target_lang === bridge.lang_b)
-                b.push(m)
-        }
-        messagesA = a
-        messagesB = b
     }
 
     PageHeader {
