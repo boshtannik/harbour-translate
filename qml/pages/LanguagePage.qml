@@ -97,7 +97,7 @@ Page {
             ComboBox {
                 id: comboA
                 width: parent.width
-                label: qsTr("Speaking")
+                label: qsTr("Language")
                 currentIndex: page.indexA
                 menu: ContextMenu {
                     Repeater {
@@ -116,7 +116,7 @@ Page {
             ComboBox {
                 id: comboB
                 width: parent.width
-                label: qsTr("Speaking")
+                label: qsTr("Language")
                 currentIndex: page.indexB
                 menu: ContextMenu {
                     Repeater {

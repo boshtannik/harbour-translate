@@ -192,7 +192,12 @@ impl AppBridge {
     fn set_languages(&mut self, a: QString, b: QString) {
         let a = a.to_string().to_ascii_lowercase();
         let b = b.to_string().to_ascii_lowercase();
-        if a == self.settings.lang_a && b == self.settings.lang_b {
+        // На первом запуске пара уже предзаполнена под язык системы; если не
+        // записать settings.json, `needs_languages` останется true и обе кнопки
+        // записи будут заблокированы. Поэтому при первом запуске сохраняем
+        // даже выбранную по умолчанию пару.
+        let first_run = self.needs_languages;
+        if !first_run && a == self.settings.lang_a && b == self.settings.lang_b {
             return;
         }
         if let Err(e) = self.settings.set_languages(&a, &b) {

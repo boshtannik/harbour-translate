@@ -1,32 +1,34 @@
 import QtQuick 2.6
 import Sailfish.Silica 1.0
 
-// Большая кнопка push-to-talk с подписью языка говорящего.
+// Кнопка push-to-talk: иконка и подпись языка говорящего внутри кнопки.
 IconButton {
     id: control
 
     property string langCode: ""
     property string languageName: ""
-    property int buttonSize: Theme.itemSizeMedium * 3
 
     signal startRecording(string lang)
     signal stopRecording(string lang)
 
-    width: buttonSize
-    height: buttonSize
+    width: Theme.itemSizeExtraLarge
+    height: width
+
     icon.source: "image://theme/icon-m-mic"
-    icon.sourceSize.width: buttonSize
-    icon.sourceSize.height: buttonSize
+    icon.sourceSize.width: Theme.iconSizeLarge
+    icon.sourceSize.height: Theme.iconSizeLarge
+    icon.anchors.verticalCenterOffset: -Theme.paddingMedium
 
     onPressed: control.startRecording(control.langCode)
     onReleased: control.stopRecording(control.langCode)
 
     Label {
         anchors {
-            top: parent.bottom
-            horizontalCenter: parent.horizontalCenter
+            left: parent.left
+            right: parent.right
+            bottom: parent.bottom
+            bottomMargin: Theme.paddingSmall
         }
-        width: control.width * 1.6
         horizontalAlignment: Text.AlignHCenter
         elide: Text.ElideRight
         font.pixelSize: Theme.fontSizeExtraSmall

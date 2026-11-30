@@ -224,7 +224,7 @@ Page {
             right: parent.right
             bottom: parent.bottom
         }
-        height: Theme.itemSizeMedium * 3 + Theme.paddingLarge * 3
+        height: Theme.itemSizeExtraLarge + Theme.paddingLarge * 2
 
         MicButton {
             id: micA
@@ -273,15 +273,50 @@ Page {
             }
         }
 
-        Label {
+        // Две точки показывают активный чат; нажатие переключает его же.
+        // Основной жест — свайп влево/вправо по области чатов.
+        MouseArea {
             anchors {
                 horizontalCenter: parent.horizontalCenter
                 bottom: parent.bottom
                 bottomMargin: Theme.paddingLarge
             }
-            font.pixelSize: Theme.fontSizeExtraSmall
-            color: Theme.secondaryColor
-            text: "↔"
+            width: indicatorDots.width + Theme.paddingLarge
+            height: Theme.itemSizeSmall
+
+            onClicked: {
+                var next = (chats.activeIndex === 0) ? 1 : 0
+                snapAnimation.to = next * chats.width
+                snapAnimation.start()
+            }
+
+            Row {
+                id: indicatorDots
+                anchors.centerIn: parent
+                spacing: Theme.paddingSmall
+
+                Rectangle {
+                    width: Theme.paddingSmall
+                    height: width
+                    radius: width / 2
+                    color: chats.activeIndex === 0 ? Theme.highlightColor : Theme.secondaryColor
+                    opacity: chats.activeIndex === 0 ? 1.0 : 0.5
+                }
+
+                Label {
+                    font.pixelSize: Theme.fontSizeExtraSmall
+                    color: Theme.secondaryColor
+                    text: "↔"
+                }
+
+                Rectangle {
+                    width: Theme.paddingSmall
+                    height: width
+                    radius: width / 2
+                    color: chats.activeIndex === 1 ? Theme.highlightColor : Theme.secondaryColor
+                    opacity: chats.activeIndex === 1 ? 1.0 : 0.5
+                }
+            }
         }
     }
     }
