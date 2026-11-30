@@ -13,6 +13,11 @@ PullDownMenu {
     }
 
     MenuItem {
+        text: qsTr("Text translation")
+        onClicked: app.openTextTranslate()
+    }
+
+    MenuItem {
         text: qsTr("Languages")
         onClicked: app.openLanguages()
     }

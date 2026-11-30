@@ -64,6 +64,10 @@ ApplicationWindow {
         pageStack.push(Qt.resolvedUrl("pages/HistoryPage.qml"))
     }
 
+    function openTextTranslate() {
+        pageStack.push(Qt.resolvedUrl("pages/TextTranslatePage.qml"))
+    }
+
     function openHistoryChat(sessionId) {
         pageStack.push(Qt.resolvedUrl("pages/HistoryChatPage.qml"), { sessionId: sessionId })
     }

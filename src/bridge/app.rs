@@ -64,6 +64,13 @@ pub struct AppBridge {
     speaking_id: qt_property!(QString; NOTIFY speaking_id_changed),
     speaking_id_changed: qt_signal!(),
 
+    /// Результат отдельного текстового перевода (не попадает в историю).
+    text_result: qt_property!(QString; NOTIFY text_result_changed),
+    text_result_changed: qt_signal!(),
+    /// Идёт перевод введённого текста.
+    text_busy: qt_property!(bool; NOTIFY text_busy_changed),
+    text_busy_changed: qt_signal!(),
+
     /// Нужно ли выбрать языки (первый запуск).
     needs_languages: qt_property!(bool; NOTIFY needs_languages_changed),
     needs_languages_changed: qt_signal!(),
@@ -92,6 +99,8 @@ pub struct AppBridge {
     recorder: Recorder,
     /// Язык говорящего в текущей записи.
     recording_lang: String,
+    /// Счётчик запросов текстового перевода (для старых результатов).
+    text_request_id: u64,
     /// Фоновый поток (создаётся при первом использовании).
     worker: Option<Worker>,
     /// Канал событий от фонового потока.
@@ -105,12 +114,18 @@ pub struct AppBridge {
     ptt_start: qt_method!(fn(&mut self, lang: QString)),
     ptt_stop: qt_method!(fn(&mut self, lang: QString)),
     speak: qt_method!(fn(&mut self, id: QString, lang: QString)),
+    /// Перевести набранный текст (режим текстового перевода).
+    translate_text: qt_method!(fn(&mut self, text: QString, from: QString, to: QString)),
+    /// Озвучить результат текстового перевода.
+    speak_text: qt_method!(fn(&mut self, text: QString, lang: QString)),
     cancel: qt_method!(fn(&mut self)),
     new_chat: qt_method!(fn(&mut self)),
     /// Пометка/название диалога из History.
     rename_session: qt_method!(fn(&mut self, id: QString, title: QString)),
     /// Удалить диалог из History.
     delete_session: qt_method!(fn(&mut self, id: QString)),
+    /// Удалить несколько диалогов одной операцией (отложенное удаление из History).
+    delete_sessions: qt_method!(fn(&mut self, ids: QString)),
     clear: qt_method!(fn(&mut self)),
     history_messages: qt_method!(fn(&self, id: QString) -> QString),
     missing_models: qt_method!(fn(&mut self) -> QString),
@@ -150,6 +165,10 @@ impl Default for AppBridge {
             tts_busy_changed: Default::default(),
             speaking_id: QString::default(),
             speaking_id_changed: Default::default(),
+            text_result: QString::default(),
+            text_result_changed: Default::default(),
+            text_busy: false,
+            text_busy_changed: Default::default(),
             needs_languages: settings::is_first_run(),
             needs_languages_changed: Default::default(),
             needs_setup: !missing.is_empty(),
@@ -164,6 +183,7 @@ impl Default for AppBridge {
             chat,
             recorder: Recorder::default(),
             recording_lang: String::new(),
+            text_request_id: 0,
             worker: None,
             rx: None,
             ping: Default::default(),
@@ -172,10 +192,13 @@ impl Default for AppBridge {
             ptt_start: Default::default(),
             ptt_stop: Default::default(),
             speak: Default::default(),
+            translate_text: Default::default(),
+            speak_text: Default::default(),
             cancel: Default::default(),
             new_chat: Default::default(),
             rename_session: Default::default(),
             delete_session: Default::default(),
+            delete_sessions: Default::default(),
             clear: Default::default(),
             history_messages: Default::default(),
             missing_models: Default::default(),
@@ -355,6 +378,57 @@ impl AppBridge {
         }
     }
 
+    /// Перевести набранный текст. Результат приходит событием TextTranslated
+    /// и не записывается в историю чата.
+    fn translate_text(&mut self, text: QString, from: QString, to: QString) {
+        let text = text.to_string().trim().to_string();
+        let from = from.to_string().to_ascii_lowercase();
+        let to = to.to_string().to_ascii_lowercase();
+        if text.is_empty() || from == to {
+            return;
+        }
+        if let Err(e) = self.ensure_worker() {
+            self.set_error(&e);
+            return;
+        }
+        self.text_request_id += 1;
+        self.text_result = QString::default();
+        self.text_result_changed();
+        self.text_busy = true;
+        self.text_busy_changed();
+        self.set_error("");
+        if let Some(worker) = self.worker.as_ref() {
+            worker.send(Job::TranslateText {
+                id: self.text_request_id,
+                text,
+                from,
+                to,
+            });
+        }
+    }
+
+    /// Озвучить результат текстового перевода (без сообщения в истории).
+    fn speak_text(&mut self, text: QString, lang: QString) {
+        let text = text.to_string();
+        let lang = lang.to_string().to_ascii_lowercase();
+        if text.trim().is_empty() || !catalog::is_supported_language(&lang) {
+            return;
+        }
+        if let Err(e) = self.ensure_worker() {
+            self.set_error(&e);
+            return;
+        }
+        self.tts_busy = true;
+        self.tts_busy_changed();
+        if let Some(worker) = self.worker.as_ref() {
+            worker.send(Job::Speak {
+                id: 0,
+                text,
+                lang,
+            });
+        }
+    }
+
     /// Отменить запись/озвучку.
     fn cancel(&mut self) {
         self.recorder.cancel();
@@ -394,6 +468,28 @@ impl AppBridge {
         let lang_a = self.settings.lang_a.clone();
         let lang_b = self.settings.lang_b.clone();
         if !self.chat.delete_session(&id, &lang_a, &lang_b) {
+            return;
+        }
+        let _ = self.chat.save(&settings::history_file());
+        self.set_error("");
+        self.publish();
+    }
+
+    /// Пакетное удаление: History вызывает его один раз по истечении remorse.
+    /// Так список пересобирается один раз, и чужие таймеры не сбрасываются.
+    fn delete_sessions(&mut self, ids: QString) {
+        let ids: Vec<String> =
+            serde_json::from_str(&ids.to_string()).unwrap_or_default();
+        if ids.is_empty() {
+            return;
+        }
+        let lang_a = self.settings.lang_a.clone();
+        let lang_b = self.settings.lang_b.clone();
+        let mut changed = false;
+        for id in &ids {
+            changed |= self.chat.delete_session(id, &lang_a, &lang_b);
+        }
+        if !changed {
             return;
         }
         let _ = self.chat.save(&settings::history_file());
@@ -526,6 +622,18 @@ impl AppBridge {
                 self.set_status(STATUS_IDLE);
                 self.set_stage("ready");
             }
+            WorkerEvent::TextTranslated { id, text } => {
+                if id != self.text_request_id {
+                    return;
+                }
+                self.text_busy = false;
+                self.text_busy_changed();
+                self.text_result = QString::from(text);
+                self.text_result_changed();
+                self.set_error("");
+                self.set_status(STATUS_IDLE);
+                self.set_stage("ready");
+            }
             WorkerEvent::Spoken { id, path } => {
                 log::info!("bridge: spoken #{id}");
                 self.tts_busy = false;
@@ -590,6 +698,8 @@ impl AppBridge {
                 self.tts_busy_changed();
                 self.speaking_id = QString::default();
                 self.speaking_id_changed();
+                self.text_busy = false;
+                self.text_busy_changed();
                 self.dl_busy = false;
                 self.dl_busy_changed();
                 self.set_error(&user_error);

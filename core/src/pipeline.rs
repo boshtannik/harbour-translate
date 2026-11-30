@@ -173,6 +173,20 @@ impl<S: Stt, M: Mt, T: Tts> Pipeline<S, M, T> {
         &self.tts
     }
 
+    /// Перевод готового текста, без распознавания речи и истории чата.
+    /// Используется отдельным режимом текстового перевода.
+    pub fn translate_text(&mut self, text: &str, from: &str, to: &str) -> Result<String> {
+        if from == to {
+            return Ok(text.trim().to_string());
+        }
+        let out = self.mt.translate(text.trim(), from, to)?;
+        let out = out.trim().to_string();
+        if out.is_empty() {
+            return Err(Error::Mt("empty translation".to_string()));
+        }
+        Ok(out)
+    }
+
     /// Распознать и перевести запись.
     ///
     /// `speaker_lang` — язык речи, `target_lang` — язык собеседника.

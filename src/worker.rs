@@ -28,6 +28,13 @@ pub enum Job {
         speaker_lang: String,
         target_lang: String,
     },
+    /// Перевести введённый текст без микрофона и без записи в историю.
+    TranslateText {
+        id: u64,
+        text: String,
+        from: String,
+        to: String,
+    },
     /// Озвучить готовый текст по кнопке на сообщении.
     Speak {
         id: u64,
@@ -44,6 +51,8 @@ pub enum WorkerEvent {
     Stage(Stage),
     /// Фраза переведена: обновляем сообщение с этим id.
     Translated { id: u64, phrase: Phrase },
+    /// Текстовый перевод готов (id — номер запроса, чтобы отбросить старый).
+    TextTranslated { id: u64, text: String },
     /// Озвучка готова.
     Spoken { id: u64, path: PathBuf },
     /// Прогресс первого запуска: что качаем, сколько уже и сколько всего.
@@ -261,6 +270,27 @@ fn run(settings: Settings, rx: mpsc::Receiver<Job>, events: Sender<WorkerEvent>)
                         log::warn!("worker: translate failed: {e}");
                         let _ = events.send(WorkerEvent::Failed {
                             id: Some(id),
+                            error: e.to_string(),
+                        });
+                    }
+                }
+            }
+            Job::TranslateText { id, text, from, to } => {
+                let mut on_stage = |s: Stage| {
+                    let _ = events.send(WorkerEvent::Stage(s));
+                };
+                on_stage(Stage::Translating);
+                match pipe.translate_text(&text, &from, &to) {
+                    Ok(translated) => {
+                        let _ = events.send(WorkerEvent::TextTranslated {
+                            id,
+                            text: translated,
+                        });
+                    }
+                    Err(e) => {
+                        log::warn!("worker: text translation failed: {e}");
+                        let _ = events.send(WorkerEvent::Failed {
+                            id: None,
                             error: e.to_string(),
                         });
                     }

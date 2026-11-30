@@ -4,7 +4,8 @@ import "../components"
 
 // Выбор пары языков. Список приходит из каталога ядра (bridge.languages),
 // поэтому новый язык появляется здесь без правки QML.
-Page {
+// Dialog: свайп вперёд — применить, свайп назад — отмена (обычный жест Silica).
+Dialog {
     id: page
 
     property var langs: []
@@ -12,10 +13,16 @@ Page {
     property int indexB: -1
     property string warning: ""
     property bool swapping: false
+    // Пока заполняем списки из сохранённых настроек, не меняем пару автоматически.
+    property bool loading: true
     // При создании нового чата языки выбираются заново, и даже та же пара
     // должна дать отдельную пустую сессию.
     property bool newChat: false
     property bool fromHistory: false
+
+    // canAccept не даёт принять незаполненную форму или пару с одним языком.
+    canAccept: indexA >= 0 && indexB >= 0 && indexA !== indexB
+               && page.langs.length >= 2
 
     function parseLanguages() {
         if (typeof bridge === "undefined")
@@ -43,7 +50,7 @@ Page {
     // Одинаковые языки бессмысленны: если выбрали тот же, меняем другую запись.
     // Это убирает ошибку «Choose two different languages» в обычном использовании.
     function comboAChanged(newIndex) {
-        if (page.swapping)
+        if (page.loading || page.swapping)
             return
         var oldA = page.indexA
         page.indexA = newIndex
@@ -58,7 +65,7 @@ Page {
     }
 
     function comboBChanged(newIndex) {
-        if (page.swapping)
+        if (page.loading || page.swapping)
             return
         var oldB = page.indexB
         page.indexB = newIndex
@@ -72,24 +79,50 @@ Page {
         }
     }
 
-    Component.onCompleted: {
+    // currentIndex намеренно не привязан к page.index*: присваивание в
+    // onCurrentIndexChanged разорвало бы binding, и сохранённые языки
+    // пропали бы из вида. Применяем индексы сами, когда пункты меню уже есть.
+    function applyIndices() {
+        page.loading = true
+        comboA.currentIndex = page.indexA
+        comboB.currentIndex = page.indexB
+        page.loading = false
+    }
+
+    function reload() {
         page.langs = parseLanguages()
         indexA = indexOfCode((typeof bridge !== "undefined") ? bridge.lang_a : "")
         indexB = indexOfCode((typeof bridge !== "undefined") ? bridge.lang_b : "")
+        applyIndices()
+        // На всякий случай повторяем на следующем тике: Silica может создавать
+        // пункты ComboBox лениво, и первый вызов застанет пустое меню.
+        indexTimer.start()
     }
 
-    Connections {
-        target: (typeof bridge !== "undefined") ? bridge : null
-        onLanguages_changed: {
-            page.langs = parseLanguages()
-            if (typeof bridge !== "undefined") {
-                indexA = indexOfCode(bridge.lang_a)
-                indexB = indexOfCode(bridge.lang_b)
-            }
+    Timer {
+        id: indexTimer
+        interval: 0
+        repeat: false
+        onTriggered: page.applyIndices()
+    }
+
+    Component.onCompleted: {
+        // Из History после сохранения возвращаемся сразу в чат, минуя список.
+        if (page.newChat && page.fromHistory) {
+            page.acceptDestination = Qt.resolvedUrl("MainPage.qml")
+            page.acceptDestinationAction = PageStackAction.Replace
         }
     }
 
-    function save() {
+    onOpened: page.reload()
+
+    Connections {
+        target: (typeof bridge !== "undefined") ? bridge : null
+        onLanguages_changed: page.reload()
+    }
+
+    // Dialog сам снимается со стека; здесь только применяем выбор.
+    function apply() {
         if (page.langs.length < 2 || indexA < 0 || indexB < 0)
             return
         var a = page.langs[indexA].code
@@ -105,31 +138,23 @@ Page {
             else
                 bridge.set_languages(a, b)
         }
-        if (page.newChat && page.fromHistory)
-            pageStack.replace(Qt.resolvedUrl("MainPage.qml"))
-        else
-            pageStack.pop()
+    }
+
+    onDone: {
+        if (result === DialogResult.Accepted)
+            page.apply()
     }
 
     SilicaFlickable {
         anchors.fill: parent
         contentHeight: column.height
 
-        PullDownMenu {
-            MenuItem {
-                text: page.newChat ? qsTr("Start chat") : qsTr("Save")
-                onClicked: page.save()
-            }
-        }
-
         Column {
             id: column
             width: parent.width
             spacing: Theme.paddingMedium
 
-            PageHeader {
-                title: page.newChat ? qsTr("New chat") : qsTr("Languages")
-            }
+            DialogHeader { }
 
             Label {
                 x: Theme.horizontalPageMargin
@@ -148,7 +173,6 @@ Page {
                 id: comboA
                 width: parent.width
                 label: qsTr("Language")
-                currentIndex: page.indexA
                 menu: ContextMenu {
                     Repeater {
                         model: page.langs
@@ -164,7 +188,6 @@ Page {
                 id: comboB
                 width: parent.width
                 label: qsTr("Language")
-                currentIndex: page.indexB
                 menu: ContextMenu {
                     Repeater {
                         model: page.langs
@@ -193,12 +216,6 @@ Page {
                 text: page.newChat
                       ? qsTr("The current conversation stays in History.")
                       : qsTr("Changing languages starts a new conversation. Saved chats keep their languages.")
-            }
-
-            Button {
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: page.newChat ? qsTr("Start chat") : qsTr("Save")
-                onClicked: page.save()
             }
         }
     }

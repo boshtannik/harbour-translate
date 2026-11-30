@@ -7,6 +7,32 @@ Page {
     id: page
 
     property var sessions: []
+    // Идентификаторы диалогов, ожидающих удаления. Один общий remorse на
+    // странице: таймер не живёт в делегате, поэтому пересборка списка не
+    // сбрасывает чужие отсчёты, а несколько удалений идут одной операцией.
+    property var pendingIds: []
+
+    function commitDeletes() {
+        var ids = page.pendingIds.slice()
+        page.pendingIds = []
+        if (typeof bridge !== "undefined" && ids.length > 0)
+            bridge.delete_sessions(JSON.stringify(ids))
+    }
+
+    function queueDelete(id) {
+        if (page.pendingIds.indexOf(id) >= 0)
+            return
+        page.pendingIds.push(id)
+        page.pendingIds = page.pendingIds.slice()
+        if (!deleteRemorse.active)
+            deleteRemorse.execute(qsTr("Deleted conversations"))
+    }
+
+    RemorsePopup {
+        id: deleteRemorse
+        onTriggered: page.commitDeletes()
+        onCanceled: page.pendingIds = []
+    }
 
     function reload() {
         if (typeof bridge === "undefined")
@@ -65,27 +91,26 @@ Page {
             id: item
             width: list.width
 
-            RemorseItem { id: remorse }
+            // Пока идёт отсчёт, строка спрятана, но остаётся в модели:
+            // остальные делегаты и их меню не пересоздаются.
+            hidden: page.pendingIds.indexOf(modelData.id) >= 0
             // Три строки не помещаются в itemSizeLarge: без этого они
             // заезжают на соседние элементы списка.
             contentHeight: infoColumn.height + 2 * Theme.paddingMedium
 
             onClicked: app.openHistoryChat(modelData.id)
 
-            // Долгое нажатие (или вытягивание меню) открывает переименование.
-            menu: ContextMenu {
-                MenuItem {
-                    text: qsTr("Rename / note")
-                    onClicked: app.openRename(modelData.id, modelData.title || "")
-                }
-                MenuItem {
-                    text: qsTr("Delete")
-                    onClicked: {
-                        var id = modelData.id
-                        remorse.execute(item, qsTr("Deleting conversation"), function() {
-                            if (typeof bridge !== "undefined")
-                                bridge.delete_session(id)
-                        })
+            // Компонент, а не готовый ContextMenu: Silica создаёт меню только
+            // на время показа и корректно снимает затемнение после закрытия.
+            menu: Component {
+                ContextMenu {
+                    MenuItem {
+                        text: qsTr("Rename / note")
+                        onClicked: app.openRename(modelData.id, modelData.title || "")
+                    }
+                    MenuItem {
+                        text: qsTr("Delete")
+                        onClicked: page.queueDelete(modelData.id)
                     }
                 }
             }
