@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "harbour-translate"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 description = "Offline voice translator for Sailfish OS (selectable language pair, whisper + OPUS-MT + piper)"
 license = "MIT"

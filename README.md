@@ -1,6 +1,12 @@
-# harbour-translate
+<p align="center">
+  <img src="icons/172x172/harbour-translate.png" width="128" alt="harbour-translate icon">
+</p>
 
-Offline voice translator for Sailfish OS. Two people pass **one phone** back and
+<h1 align="center">harbour-translate</h1>
+
+<p align="center"><strong>Offline voice translator for Sailfish OS.</strong></p>
+
+Two people pass **one phone** back and
 forth: each has a big microphone button labelled with their own language. Hold
 it, speak, release — the phrase appears translated in the other person's chat.
 Swipe left/right to read either chat; both stay in sync while a phrase is being
