@@ -16,6 +16,7 @@ SilicaListView {
     property int externalIndex: -1
     signal scrollSynced(int index)
     property bool applyingExternal: false
+    property int previousCount: 0
 
     model: messageList
     clip: true
@@ -34,9 +35,16 @@ SilicaListView {
     onExternalIndexChanged: applyIndex(externalIndex)
 
     onMessageListChanged: {
-        if (count === 0)
+        if (count === 0) {
+            previousCount = 0
             return
-        var index = externalIndex >= 0 ? Math.min(externalIndex, count - 1) : count - 1
+        }
+        // Новая фраза должна быть видна сразу; при простом обновлении текста
+        // сохраняем уже синхронизированную позицию.
+        var grew = count > previousCount
+        previousCount = count
+        var index = grew ? count - 1
+                         : (externalIndex >= 0 ? Math.min(externalIndex, count - 1) : count - 1)
         applyIndex(index)
         if (externalIndex !== index) {
             externalIndex = index
