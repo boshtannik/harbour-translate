@@ -120,20 +120,6 @@ Page {
                 title: qsTr("Languages")
             }
 
-            // Видно, что последний выбор уже сохранён и используется.
-            Label {
-                x: Theme.horizontalPageMargin
-                width: parent.width - 2 * Theme.horizontalPageMargin
-                wrapMode: Text.Wrap
-                color: Theme.secondaryColor
-                font.pixelSize: Theme.fontSizeSmall
-                text: qsTr("Saved pair")
-                      + ": "
-                      + app.languageName((typeof bridge !== "undefined") ? bridge.lang_a : "")
-                      + " ↔ "
-                      + app.languageName((typeof bridge !== "undefined") ? bridge.lang_b : "")
-            }
-
             Label {
                 x: Theme.horizontalPageMargin
                 width: parent.width - 2 * Theme.horizontalPageMargin

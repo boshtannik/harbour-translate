@@ -124,6 +124,9 @@ pub struct ChatSession {
     /// Фразы в порядке записи.
     #[serde(default)]
     pub messages: Vec<ChatMessage>,
+    /// Пользовательская пометка диалога (показывается в History).
+    #[serde(default)]
+    pub title: String,
 }
 
 fn default_lang_a() -> String {
@@ -142,6 +145,7 @@ impl ChatSession {
             lang_a: lang_a.to_string(),
             lang_b: lang_b.to_string(),
             messages: Vec::new(),
+            title: String::new(),
         }
     }
 
@@ -165,6 +169,9 @@ pub struct SessionSummary {
     /// Первая фраза диалога (для подписи в списке).
     #[serde(default)]
     pub preview: String,
+    /// Пользовательская пометка диалога, если есть.
+    #[serde(default)]
+    pub title: String,
 }
 
 /// Вся история приложения: активный чат + сохранённые сессии.
@@ -255,6 +262,22 @@ impl ChatHistory {
         self.sessions.iter().find(|s| s.id == id)
     }
 
+    /// Сессия по id для изменения пометки.
+    pub fn session_mut(&mut self, id: &str) -> Option<&mut ChatSession> {
+        self.sessions.iter_mut().find(|s| s.id == id)
+    }
+
+    /// Переименовать диалог. Пустая пометка убирает название.
+    pub fn rename_session(&mut self, id: &str, title: &str) -> bool {
+        match self.session_mut(id) {
+            Some(session) => {
+                session.title = title.trim().to_string();
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Сообщение по id в любой сессии (для иконки динамика).
     pub fn message(&self, id: u64) -> Option<&ChatMessage> {
         self.sessions
@@ -314,6 +337,7 @@ impl ChatHistory {
                 message_count: s.messages.len(),
                 lang_a: s.lang_a.clone(),
                 lang_b: s.lang_b.clone(),
+                title: s.title.clone(),
                 preview: s
                     .messages
                     .first()
@@ -393,6 +417,25 @@ mod tests {
         assert_eq!(loaded.languages(), ("fr".into(), "ru".into()));
         assert_eq!(loaded.summaries().len(), 2);
         assert_eq!(loaded.summaries()[0].lang_a, "de");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_title_is_saved_and_reachable() {
+        let dir = std::env::temp_dir().join(format!("ht-chat-title-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("chats.json");
+
+        let mut history = ChatHistory::new(1000, "ru", "en");
+        let id = history.active().unwrap().id.clone();
+        assert!(history.rename_session(&id, "  Поездка  "));
+        assert!(!history.rename_session("missing", " x "));
+        history.save(&file).unwrap();
+
+        let loaded = ChatHistory::load(&file, "ru", "en");
+        assert_eq!(loaded.session(&id).unwrap().title, "Поездка");
+        assert_eq!(loaded.summaries()[0].title, "Поездка");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

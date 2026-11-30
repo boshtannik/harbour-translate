@@ -8,6 +8,9 @@ Page {
     property var messagesA: []
     property var messagesB: []
     property string missingSize: ""
+    // Общая позиция списков: пузыри в обоих чатах всегда показывают
+    // одну и ту же фразу, даже если тексты разной длины.
+    property int syncedIndex: -1
 
     // Должна быть функцией Page: обработчики ниже вызывают её как page.rebuild().
     function rebuild() {
@@ -114,6 +117,7 @@ Page {
 
     Item {
         id: chatArea
+        clip: true
         anchors {
             top: setupBanner.visible ? setupBanner.bottom : header.bottom
             left: parent.left
@@ -125,6 +129,9 @@ Page {
         Flickable {
             id: chats
             anchors.fill: parent
+            // Без clip второй чат (x = page.width) рисуется за пределами
+            // страницы и «залезет» на экран выбора языков при свайпе назад.
+            clip: true
             contentWidth: page.width * 2
             contentHeight: height
             // В SFOS Qt 5.6 enum называется HorizontalFlick (не HorizontalFlickable).
@@ -153,6 +160,8 @@ Page {
                 langA: (typeof bridge !== "undefined") ? bridge.lang_a : ""
                 languageName: app.languageName(lang)
                 messageList: page.messagesA
+                externalIndex: page.syncedIndex
+                onScrollSynced: page.syncedIndex = index
             }
 
             ChatView {
@@ -163,6 +172,8 @@ Page {
                 langA: (typeof bridge !== "undefined") ? bridge.lang_a : ""
                 languageName: app.languageName(lang)
                 messageList: page.messagesB
+                externalIndex: page.syncedIndex
+                onScrollSynced: page.syncedIndex = index
             }
         }
 

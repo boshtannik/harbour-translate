@@ -11,13 +11,52 @@ SilicaListView {
     property var messageList: []
     property bool readOnly: false
 
+    // Индекс фразы, которую показывают оба чата. Синхронизация по индексу,
+    // а не по contentY: тексты на разных языках имеют разную высоту.
+    property int externalIndex: -1
+    signal scrollSynced(int index)
+    property bool applyingExternal: false
+
     model: messageList
     clip: true
     spacing: Theme.paddingMedium
     topMargin: Theme.paddingLarge
     bottomMargin: Theme.paddingLarge
 
-    onMessageListChanged: positionViewAtEnd()
+    function applyIndex(index) {
+        if (index < 0 || index >= count || applyingExternal)
+            return
+        applyingExternal = true
+        positionViewAtIndex(index, ListView.Beginning)
+        applyingExternal = false
+    }
+
+    onExternalIndexChanged: applyIndex(externalIndex)
+
+    onMessageListChanged: {
+        if (count === 0)
+            return
+        var index = externalIndex >= 0 ? Math.min(externalIndex, count - 1) : count - 1
+        applyIndex(index)
+        if (externalIndex !== index) {
+            externalIndex = index
+            scrollSynced(index)
+        }
+    }
+
+    onMovementEnded: {
+        if (applyingExternal || count === 0)
+            return
+        var index = indexAt(width / 2, contentY + height / 2)
+        if (index < 0)
+            index = 0
+        if (index >= count)
+            index = count - 1
+        if (externalIndex !== index) {
+            externalIndex = index
+            scrollSynced(index)
+        }
+    }
 
     delegate: Item {
         id: messageItem

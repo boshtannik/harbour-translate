@@ -72,6 +72,11 @@ ApplicationWindow {
         pageStack.push(Qt.resolvedUrl("pages/LanguagePage.qml"))
     }
 
+    function openRename(sessionId, title) {
+        pageStack.push(Qt.resolvedUrl("pages/RenamePage.qml"),
+                       { sessionId: sessionId, initialTitle: title || "" })
+    }
+
     function armPlayback() {
         app.playbackArmed = true
     }

@@ -10,6 +10,8 @@ Page {
     property var messages: []
     property string langA: ""
     property string langB: ""
+    property string title: ""
+    property int syncedIndex: -1
 
     function reload() {
         if (typeof bridge === "undefined")
@@ -24,6 +26,7 @@ Page {
             if (info[i].id === page.sessionId) {
                 page.langA = info[i].lang_a || ""
                 page.langB = info[i].lang_b || ""
+                page.title = info[i].title || ""
                 break
             }
         }
@@ -49,7 +52,8 @@ Page {
 
     PageHeader {
         id: header
-        title: app.languageName(page.langA) + " ↔ " + app.languageName(page.langB)
+        title: page.title !== "" ? page.title
+               : app.languageName(page.langA) + " ↔ " + app.languageName(page.langB)
     }
 
     AppMenu { showNewChat: false }
@@ -61,6 +65,7 @@ Page {
             right: parent.right
             bottom: parent.bottom
         }
+        clip: true
         contentWidth: page.width * 2
         contentHeight: height
         // SFOS Qt 5.6: Flickable.HorizontalFlick.
@@ -90,6 +95,8 @@ Page {
             languageName: app.languageName(lang)
             messageList: splitFor(lang)
             readOnly: true
+            externalIndex: page.syncedIndex
+            onScrollSynced: page.syncedIndex = index
         }
 
         ChatView {
@@ -101,6 +108,8 @@ Page {
             languageName: app.languageName(lang)
             messageList: splitFor(lang)
             readOnly: true
+            externalIndex: page.syncedIndex
+            onScrollSynced: page.syncedIndex = index
         }
     }
     }

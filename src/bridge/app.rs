@@ -105,6 +105,8 @@ pub struct AppBridge {
     speak: qt_method!(fn(&mut self, id: QString, lang: QString)),
     cancel: qt_method!(fn(&mut self)),
     new_chat: qt_method!(fn(&mut self)),
+    /// Пометка/название диалога из History.
+    rename_session: qt_method!(fn(&mut self, id: QString, title: QString)),
     clear: qt_method!(fn(&mut self)),
     history_messages: qt_method!(fn(&self, id: QString) -> QString),
     missing_models: qt_method!(fn(&mut self) -> QString),
@@ -167,6 +169,7 @@ impl Default for AppBridge {
             speak: Default::default(),
             cancel: Default::default(),
             new_chat: Default::default(),
+            rename_session: Default::default(),
             clear: Default::default(),
             history_messages: Default::default(),
             missing_models: Default::default(),
@@ -353,6 +356,16 @@ impl AppBridge {
         self.set_error("");
         self.set_status(STATUS_IDLE);
         self.set_stage("idle");
+        self.publish();
+    }
+
+    /// Переименовать диалог в History (пометка видна и в списке, и в чате).
+    fn rename_session(&mut self, id: QString, title: QString) {
+        let id = id.to_string();
+        if !self.chat.rename_session(&id, &title.to_string()) {
+            return;
+        }
+        let _ = self.chat.save(&settings::history_file());
         self.publish();
     }
 

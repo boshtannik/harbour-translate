@@ -68,6 +68,14 @@ Page {
 
             onClicked: app.openHistoryChat(modelData.id)
 
+            // Долгое нажатие (или вытягивание меню) открывает переименование.
+            menu: ContextMenu {
+                MenuItem {
+                    text: qsTr("Rename / note")
+                    onClicked: app.openRename(modelData.id, modelData.title || "")
+                }
+            }
+
             Column {
                 id: infoColumn
                 anchors {
@@ -84,7 +92,8 @@ Page {
                     width: parent.width
                     truncationMode: TruncationMode.Fade
                     color: item.highlighted ? Theme.highlightColor : Theme.primaryColor
-                    text: page.pairTitle(modelData)
+                    text: (modelData.title && modelData.title !== "")
+                          ? modelData.title : page.pairTitle(modelData)
                 }
 
                 Label {
@@ -99,7 +108,9 @@ Page {
                     width: parent.width
                     font.pixelSize: Theme.fontSizeExtraSmall
                     color: Theme.secondaryColor
-                    text: page.when(modelData.created_at)
+                    text: ((modelData.title && modelData.title !== "")
+                           ? page.pairTitle(modelData) + " · " : "")
+                          + page.when(modelData.created_at)
                           + (modelData.message_count > 0 ? " · " + modelData.message_count : "")
                 }
             }
