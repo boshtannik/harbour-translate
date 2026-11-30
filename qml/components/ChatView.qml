@@ -13,7 +13,12 @@ SilicaListView {
 
     // Индекс фразы, которую показывают оба чата. Синхронизация по индексу,
     // а не по contentY: тексты на разных языках имеют разную высоту.
+    //
+    // externalIndex — привязка к общему значению на странице. Её нельзя
+    // присваивать здесь: присваивание разорвало бы binding и чат перестал бы
+    // получать позицию из второго чата. Свою позицию храним отдельно.
     property int externalIndex: -1
+    property int selfIndex: -1
     signal scrollSynced(int index)
     property bool applyingExternal: false
     property int previousCount: 0
@@ -30,13 +35,18 @@ SilicaListView {
         applyingExternal = true
         positionViewAtIndex(index, ListView.Beginning)
         applyingExternal = false
+        selfIndex = index
     }
 
-    onExternalIndexChanged: applyIndex(externalIndex)
+    onExternalIndexChanged: {
+        if (externalIndex >= 0 && externalIndex !== selfIndex)
+            applyIndex(externalIndex)
+    }
 
     onMessageListChanged: {
         if (count === 0) {
             previousCount = 0
+            selfIndex = -1
             return
         }
         // Новая фраза должна быть видна сразу; при простом обновлении текста
@@ -44,12 +54,9 @@ SilicaListView {
         var grew = count > previousCount
         previousCount = count
         var index = grew ? count - 1
-                         : (externalIndex >= 0 ? Math.min(externalIndex, count - 1) : count - 1)
+                         : (selfIndex >= 0 ? Math.min(selfIndex, count - 1) : count - 1)
         applyIndex(index)
-        if (externalIndex !== index) {
-            externalIndex = index
-            scrollSynced(index)
-        }
+        scrollSynced(index)
     }
 
     onMovementEnded: {
@@ -60,8 +67,8 @@ SilicaListView {
             index = 0
         if (index >= count)
             index = count - 1
-        if (externalIndex !== index) {
-            externalIndex = index
+        if (index !== selfIndex) {
+            selfIndex = index
             scrollSynced(index)
         }
     }
