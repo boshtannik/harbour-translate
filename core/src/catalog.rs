@@ -383,32 +383,35 @@ piper_voice!(
     4_158
 );
 
-// Немецкий голос piper (`mls/medium` — без дифтонгов в phoneme_id_map).
+// Немецкий голос piper. `mls/medium` совместим с piper 1.2, но говорит втрижды
+// медленнее обычного, поэтому используется `thorsten/high` (тоже без дифтонгов
+// в phoneme_id_map, piper_version 1.0.0): на той же фразе ~3.5 с вместо ~10 с.
 piper_voice!(
-    PIPER_DE_MLS,
-    "de_DE-mls-medium",
-    "Piper de_DE mls (medium)",
+    PIPER_DE_THORSTEN,
+    "de_DE-thorsten-high",
+    "Piper de_DE thorsten (high)",
     "de",
-    "CC-BY-4.0 (OpenSLR 94)",
-    "de/de_DE/mls/medium",
-    "de_DE-mls-medium.onnx",
-    "de_DE-mls-medium.onnx.json",
-    76_961_079,
-    8_948
+    "CC0 (Thorsten-Voice, см. MODEL_CARD голоса)",
+    "de/de_DE/thorsten/high",
+    "de_DE-thorsten-high.onnx",
+    "de_DE-thorsten-high.onnx.json",
+    113_895_201,
+    4_875
 );
 
-// Испанский голос piper (low — совместим с piper 1.2).
+// Испанский голос piper. `mls_10246/low` растягивает фразу до ~12 с;
+// `carlfm/x_low` совместим с piper 1.2 и говорит с обычной скоростью (~3 с).
 piper_voice!(
-    PIPER_ES_MLS,
-    "es_ES-mls_10246-low",
-    "Piper es_ES mls_10246 (low)",
+    PIPER_ES_CARLFM,
+    "es_ES-carlfm-x_low",
+    "Piper es_ES carlfm (x_low)",
     "es",
-    "CC-BY-4.0 (OpenSLR 94)",
-    "es/es_ES/mls_10246/low",
-    "es_ES-mls_10246-low.onnx",
-    "es_ES-mls_10246-low.onnx.json",
-    63_104_526,
-    4_160
+    "Public domain (carlfm01/my-speech-datasets)",
+    "es/es_ES/carlfm/x_low",
+    "es_ES-carlfm-x_low.onnx",
+    "es_ES-carlfm-x_low.onnx.json",
+    28_130_791,
+    4_159
 );
 
 // Голландский голос piper (`mls/medium` — без дифтонгов в phoneme_id_map).
@@ -494,8 +497,8 @@ pub const ALL_MODELS: &[ModelFile] = &[
     PIPER_EN_LESSAC,
     PIPER_RU_IRINA,
     PIPER_FR_GILLES,
-    PIPER_DE_MLS,
-    PIPER_ES_MLS,
+    PIPER_DE_THORSTEN,
+    PIPER_ES_CARLFM,
     PIPER_NL_MLS,
     PIPER_EL_RAPUNZELINA,
     OPUS_MT_TINY_EN_FR,
@@ -628,7 +631,7 @@ mod tests {
         assert!(ids.contains(&"opus-mt-tiny-en-de"));
         assert!(ids.contains(&"opus-mt-tiny-de-en"));
         assert!(ids.contains(&"ru_RU-irina-medium"));
-        assert!(ids.contains(&"de_DE-mls-medium"));
+        assert!(ids.contains(&"de_DE-thorsten-high"));
         assert_eq!(ids.len(), 7);
 
         let ru_en = models_for_pair("ru", "en");

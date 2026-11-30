@@ -10,6 +10,8 @@ Page {
     property var messages: []
     property string langA: ""
     property string langB: ""
+    property string speakerLang: ""
+    property string targetLang: ""
     property string title: ""
     property int syncedIndex: -1
 
@@ -26,7 +28,12 @@ Page {
             if (info[i].id === page.sessionId) {
                 page.langA = info[i].lang_a || ""
                 page.langB = info[i].lang_b || ""
+                page.speakerLang = info[i].speaker_lang || ""
+                page.targetLang = info[i].target_lang || ""
                 page.title = info[i].title || ""
+                console.log("HistoryChatPage: " + info[i].id + " pair "
+                            + page.langA + "/" + page.langB + " last "
+                            + page.speakerLang + "->" + page.targetLang)
                 break
             }
         }
@@ -53,7 +60,10 @@ Page {
     PageHeader {
         id: header
         title: page.title !== "" ? page.title
-               : app.languageName(page.langA) + " ↔ " + app.languageName(page.langB)
+               : ((page.speakerLang !== "" && page.targetLang !== ""
+                   && page.speakerLang !== page.targetLang)
+                  ? app.languageName(page.speakerLang) + " → " + app.languageName(page.targetLang)
+                  : app.languageName(page.langA) + " ↔ " + app.languageName(page.langB))
     }
 
     AppMenu { showNewChat: false }

@@ -26,10 +26,15 @@ Page {
         onHistory_changed: page.sessions = reload()
     }
 
+    // Пара `a ↔ b` не говорит, кто говорил. Показываем направление последней
+    // фразы; для пустого диалога — саму пару.
     function pairTitle(item) {
-        var a = app.languageName(item.lang_a)
-        var b = app.languageName(item.lang_b)
-        return a + " ↔ " + b
+        if (item.speaker_lang && item.target_lang
+                && item.speaker_lang !== item.target_lang) {
+            return app.languageName(item.speaker_lang) + " → "
+                   + app.languageName(item.target_lang)
+        }
+        return app.languageName(item.lang_a) + " ↔ " + app.languageName(item.lang_b)
     }
 
     function when(ts) {

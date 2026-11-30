@@ -166,6 +166,12 @@ pub struct SessionSummary {
     pub lang_a: String,
     #[serde(default = "default_lang_b")]
     pub lang_b: String,
+    /// Направление последней фразы. Пара `a ↔ b` не показывает, кто говорил,
+    /// поэтому History подписывает диалог направлением реального перевода.
+    #[serde(default)]
+    pub speaker_lang: String,
+    #[serde(default)]
+    pub target_lang: String,
     /// Первая фраза диалога (для подписи в списке).
     #[serde(default)]
     pub preview: String,
@@ -357,21 +363,30 @@ impl ChatHistory {
     pub fn summaries(&self) -> Vec<SessionSummary> {
         self.sessions
             .iter()
-            .map(|s| SessionSummary {
-                id: s.id.clone(),
-                created_at: s.created_at,
-                message_count: s.messages.len(),
-                lang_a: s.lang_a.clone(),
-                lang_b: s.lang_b.clone(),
-                title: s.title.clone(),
-                preview: s
+            .map(|s| {
+                let (speaker_lang, target_lang) = s
                     .messages
-                    .first()
-                    .map(|m| {
-                        let text = m.text_for(&m.speaker_lang);
-                        text.chars().take(60).collect()
-                    })
-                    .unwrap_or_default(),
+                    .last()
+                    .map(|m| (m.speaker_lang.clone(), m.target_lang.clone()))
+                    .unwrap_or_default();
+                SessionSummary {
+                    id: s.id.clone(),
+                    created_at: s.created_at,
+                    message_count: s.messages.len(),
+                    lang_a: s.lang_a.clone(),
+                    lang_b: s.lang_b.clone(),
+                    speaker_lang,
+                    target_lang,
+                    title: s.title.clone(),
+                    preview: s
+                        .messages
+                        .first()
+                        .map(|m| {
+                            let text = m.text_for(&m.speaker_lang);
+                            text.chars().take(60).collect()
+                        })
+                        .unwrap_or_default(),
+                }
             })
             .collect()
     }
@@ -464,6 +479,27 @@ mod tests {
         assert_eq!(history.languages(), ("ru".into(), "en".into()));
 
         assert!(!history.delete_session("missing", "ru", "en"));
+    }
+
+    #[test]
+    fn summary_shows_direction_of_last_phrase() {
+        let mut history = ChatHistory::new(1000, "es", "ru");
+        let session = history.active_mut().unwrap();
+        session
+            .messages
+            .push(crate::chat::ChatMessage::new(1, "ru", "es", 1001));
+        session
+            .messages
+            .push(crate::chat::ChatMessage::new(2, "de", "ru", 1002));
+
+        let summary = &history.summaries()[0];
+        assert_eq!(summary.lang_a, "es");
+        assert_eq!(summary.lang_b, "ru");
+        assert_eq!(summary.speaker_lang, "de");
+        assert_eq!(summary.target_lang, "ru");
+
+        let empty = ChatHistory::new(1000, "en", "fr");
+        assert_eq!(empty.summaries()[0].speaker_lang, "");
     }
 
     #[test]
