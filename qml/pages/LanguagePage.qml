@@ -11,6 +11,7 @@ Page {
     property int indexA: -1
     property int indexB: -1
     property string warning: ""
+    property bool swapping: false
 
     function parseLanguages() {
         if (typeof bridge === "undefined")
@@ -29,6 +30,42 @@ Page {
                 return i
         }
         return 0
+    }
+
+    function codeAt(index) {
+        return (index >= 0 && index < page.langs.length) ? page.langs[index].code : ""
+    }
+
+    // Одинаковые языки бессмысленны: если выбрали тот же, меняем другую запись.
+    // Это убирает ошибку «Choose two different languages» в обычном использовании.
+    function comboAChanged(newIndex) {
+        if (page.swapping)
+            return
+        var oldA = page.indexA
+        page.indexA = newIndex
+        page.warning = ""
+        if (codeAt(newIndex) !== "" && codeAt(newIndex) === codeAt(page.indexB)
+                && oldA >= 0 && oldA !== newIndex) {
+            page.swapping = true
+            comboB.currentIndex = oldA
+            page.indexB = oldA
+            page.swapping = false
+        }
+    }
+
+    function comboBChanged(newIndex) {
+        if (page.swapping)
+            return
+        var oldB = page.indexB
+        page.indexB = newIndex
+        page.warning = ""
+        if (codeAt(newIndex) !== "" && codeAt(newIndex) === codeAt(page.indexA)
+                && oldB >= 0 && oldB !== newIndex) {
+            page.swapping = true
+            comboA.currentIndex = oldB
+            page.indexA = oldB
+            page.swapping = false
+        }
     }
 
     Component.onCompleted: {
@@ -83,6 +120,20 @@ Page {
                 title: qsTr("Languages")
             }
 
+            // Видно, что последний выбор уже сохранён и используется.
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                wrapMode: Text.Wrap
+                color: Theme.secondaryColor
+                font.pixelSize: Theme.fontSizeSmall
+                text: qsTr("Saved pair")
+                      + ": "
+                      + app.languageName((typeof bridge !== "undefined") ? bridge.lang_a : "")
+                      + " ↔ "
+                      + app.languageName((typeof bridge !== "undefined") ? bridge.lang_b : "")
+            }
+
             Label {
                 x: Theme.horizontalPageMargin
                 width: parent.width - 2 * Theme.horizontalPageMargin
@@ -105,10 +156,7 @@ Page {
                         MenuItem { text: modelData.name }
                     }
                 }
-                onCurrentIndexChanged: {
-                    page.indexA = currentIndex
-                    page.warning = ""
-                }
+                onCurrentIndexChanged: page.comboAChanged(currentIndex)
             }
 
             SectionHeader { text: qsTr("Second person") }
@@ -124,10 +172,7 @@ Page {
                         MenuItem { text: modelData.name }
                     }
                 }
-                onCurrentIndexChanged: {
-                    page.indexB = currentIndex
-                    page.warning = ""
-                }
+                onCurrentIndexChanged: page.comboBChanged(currentIndex)
             }
 
             Label {

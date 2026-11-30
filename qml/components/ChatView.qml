@@ -29,9 +29,14 @@ SilicaListView {
         property var itemData: (typeof modelData !== "undefined" && modelData !== null)
                                ? modelData : model
         property bool mine: itemData.speaker_lang === view.lang
+        // В чате всегда текст языка этого чата, независимо от того, кто говорил.
+        // Фраза от A: original = A, translated = B; фраза от B — наоборот.
         property string bubbleText: {
-            var text = (view.lang === view.langA)
-                ? (itemData.original_text || "") : (itemData.translated_text || "")
+            var text = ""
+            if (view.lang === itemData.speaker_lang)
+                text = itemData.original_text || ""
+            else if (view.lang === itemData.target_lang)
+                text = itemData.translated_text || ""
             if (text !== "")
                 return text
             return itemData.state === "failed" ? qsTr("Failed") : ""
@@ -51,9 +56,13 @@ SilicaListView {
             spacing: Theme.paddingSmall
 
             Rectangle {
+                id: bubbleRect
+                // Прямо лево/право внутри отступов: раньше horizontalCenter
+                // ставил центр пузыря на край и половина уходила за экран.
                 width: Math.min(parent.width, Theme.itemSizeHuge * 3)
+                x: mine ? parent.width - width : 0
                 height: textLabel.height + 2 * Theme.paddingMedium
-                anchors.horizontalCenter: mine ? parent.right : parent.left
+                        + (speakerRow.visible ? speakerRow.height + Theme.paddingSmall : 0)
                 color: mine ? Theme.rgba(Theme.highlightColor, 0.18)
                             : Theme.rgba(Theme.secondaryHighlightColor, 0.12)
                 radius: Theme.paddingMedium
@@ -65,8 +74,10 @@ SilicaListView {
                     anchors {
                         left: parent.left
                         right: parent.right
-                        margins: Theme.paddingMedium
-                        verticalCenter: parent.verticalCenter
+                        top: parent.top
+                        leftMargin: Theme.paddingMedium
+                        rightMargin: Theme.paddingMedium
+                        topMargin: Theme.paddingMedium
                     }
                     wrapMode: Text.Wrap
                     color: Theme.primaryColor
@@ -81,36 +92,44 @@ SilicaListView {
                         visible: running
                     }
                 }
-            }
 
-            Row {
-                anchors.horizontalCenter: parent.horizontalCenter
-                spacing: Theme.paddingMedium
-                visible: !view.readOnly && itemData.state === "ready" && (typeof bridge !== "undefined")
-
-                IconButton {
-                    width: Theme.itemSizeSmall
-                    height: Theme.itemSizeSmall
-                    icon.source: messageItem.speakingHere
-                        ? "image://theme/icon-m-stop"
-                        : "image://theme/icon-m-speaker-on"
-                    icon.sourceSize.width: Theme.iconSizeSmall
-                    icon.sourceSize.height: Theme.iconSizeSmall
-
-                    onClicked: {
-                        if (messageItem.speakingHere) {
-                            app.stopSpeaking()
-                        } else {
-                            app.armPlayback()
-                            bridge.speak(String(itemData.id), view.lang)
-                        }
+                // Иконка озвучки сидит прямо в пузыре, под текстом.
+                Row {
+                    id: speakerRow
+                    z: 2
+                    anchors {
+                        horizontalCenter: parent.horizontalCenter
+                        bottom: parent.bottom
+                        bottomMargin: Theme.paddingSmall
                     }
+                    spacing: Theme.paddingMedium
+                    visible: !view.readOnly && itemData.state === "ready"
+                             && (typeof bridge !== "undefined")
 
-                    BusyIndicator {
-                        anchors.centerIn: parent
-                        size: BusyIndicatorSize.Small
-                        running: messageItem.speakingHere
-                        visible: running
+                    IconButton {
+                        width: Theme.itemSizeSmall
+                        height: Theme.itemSizeSmall
+                        icon.source: messageItem.speakingHere
+                            ? "image://theme/icon-m-stop"
+                            : "image://theme/icon-m-speaker-on"
+                        icon.sourceSize.width: Theme.iconSizeSmall
+                        icon.sourceSize.height: Theme.iconSizeSmall
+
+                        onClicked: {
+                            if (messageItem.speakingHere) {
+                                app.stopSpeaking()
+                            } else {
+                                app.armPlayback()
+                                bridge.speak(String(itemData.id), view.lang)
+                            }
+                        }
+
+                        BusyIndicator {
+                            anchors.centerIn: parent
+                            size: BusyIndicatorSize.Small
+                            running: messageItem.speakingHere
+                            visible: running
+                        }
                     }
                 }
             }
