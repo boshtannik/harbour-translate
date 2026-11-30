@@ -12,3 +12,5 @@ Cargo.lock.bak
 # Editor / OS
 *.swp
 .DS_Store
+/icon-drafts/
+__pycache__/

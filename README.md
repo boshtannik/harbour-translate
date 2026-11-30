@@ -20,9 +20,16 @@ chain is an implementation detail and is never shown in the UI.
   buttons at the bottom, each labelled with its speaker's language.
 - **Speaker icon** on a message starts/stops playback of that message; playback
   is off by default and nothing is spoken automatically.
-- **Pull-down menu:** `History`, `Languages`, `New chat`. Saved conversations
-  keep the language pair they were started with; changing languages starts a
-  new session and never rewrites old messages.
+- **Pull-down menu:** `History`, `Text translation`, `New chat`, `Languages`.
+  Saved conversations keep the language pair they were started with; changing
+  languages starts a new session and never rewrites old messages.
+- **Text translation:** a separate page for typed text. It uses the same
+  language pair and speaks the result on demand, but never writes into chat
+  history.
+- **History:** long-press a conversation to rename it or delete it. Several
+  deletions share one undo countdown; the list is rebuilt only once.
+- **Language dialog:** a standard Sailfish `Dialog` — swipe forward to apply,
+  back to cancel. Both pickers show the saved pair on open.
 
 ## How it works
 
