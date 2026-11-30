@@ -12,6 +12,10 @@ Page {
     property int indexB: -1
     property string warning: ""
     property bool swapping: false
+    // При создании нового чата языки выбираются заново, и даже та же пара
+    // должна дать отдельную пустую сессию.
+    property bool newChat: false
+    property bool fromHistory: false
 
     function parseLanguages() {
         if (typeof bridge === "undefined")
@@ -95,9 +99,16 @@ Page {
             return
         }
         warning = ""
-        if (typeof bridge !== "undefined")
-            bridge.set_languages(a, b)
-        pageStack.pop()
+        if (typeof bridge !== "undefined") {
+            if (page.newChat)
+                bridge.new_chat_with_languages(a, b)
+            else
+                bridge.set_languages(a, b)
+        }
+        if (page.newChat && page.fromHistory)
+            pageStack.replace(Qt.resolvedUrl("MainPage.qml"))
+        else
+            pageStack.pop()
     }
 
     SilicaFlickable {
@@ -106,7 +117,7 @@ Page {
 
         PullDownMenu {
             MenuItem {
-                text: qsTr("Save")
+                text: page.newChat ? qsTr("Start chat") : qsTr("Save")
                 onClicked: page.save()
             }
         }
@@ -117,7 +128,7 @@ Page {
             spacing: Theme.paddingMedium
 
             PageHeader {
-                title: qsTr("Languages")
+                title: page.newChat ? qsTr("New chat") : qsTr("Languages")
             }
 
             Label {
@@ -126,7 +137,9 @@ Page {
                 wrapMode: Text.Wrap
                 color: Theme.secondaryColor
                 font.pixelSize: Theme.fontSizeSmall
-                text: qsTr("One phone passes between two people. Each button speaks its own language.")
+                text: page.newChat
+                      ? qsTr("Choose the two languages for the new conversation. Each button speaks its own language.")
+                      : qsTr("One phone passes between two people. Each button speaks its own language.")
             }
 
             SectionHeader { text: qsTr("First person") }
@@ -177,12 +190,14 @@ Page {
                 wrapMode: Text.Wrap
                 color: Theme.secondaryColor
                 font.pixelSize: Theme.fontSizeExtraSmall
-                text: qsTr("Changing languages starts a new conversation. Saved chats keep their languages.")
+                text: page.newChat
+                      ? qsTr("The current conversation stays in History.")
+                      : qsTr("Changing languages starts a new conversation. Saved chats keep their languages.")
             }
 
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: qsTr("Save")
+                text: page.newChat ? qsTr("Start chat") : qsTr("Save")
                 onClicked: page.save()
             }
         }

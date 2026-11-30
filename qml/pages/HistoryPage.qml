@@ -57,10 +57,7 @@ Page {
             }
             MenuItem {
                 text: qsTr("New chat")
-                onClicked: {
-                    if (typeof bridge !== "undefined")
-                        bridge.new_chat()
-                }
+                onClicked: app.openNewChat(true)
             }
         }
 

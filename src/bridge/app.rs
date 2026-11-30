@@ -100,6 +100,8 @@ pub struct AppBridge {
     // Методы QML; тела — в `impl AppBridge` ниже (out-of-line форма).
     ping: qt_method!(fn(&self) -> QString),
     set_languages: qt_method!(fn(&mut self, a: QString, b: QString)),
+    /// Новый диалог с выбранной парой (даже если пара не изменилась).
+    new_chat_with_languages: qt_method!(fn(&mut self, a: QString, b: QString)),
     ptt_start: qt_method!(fn(&mut self, lang: QString)),
     ptt_stop: qt_method!(fn(&mut self, lang: QString)),
     speak: qt_method!(fn(&mut self, id: QString, lang: QString)),
@@ -166,6 +168,7 @@ impl Default for AppBridge {
             rx: None,
             ping: Default::default(),
             set_languages: Default::default(),
+            new_chat_with_languages: Default::default(),
             ptt_start: Default::default(),
             ptt_stop: Default::default(),
             speak: Default::default(),
@@ -196,14 +199,24 @@ impl AppBridge {
 
     /// Сменить пару языков (создаёт новую сессию; старые остаются в History).
     fn set_languages(&mut self, a: QString, b: QString) {
-        let a = a.to_string().to_ascii_lowercase();
-        let b = b.to_string().to_ascii_lowercase();
+        self.apply_languages(&a.to_string(), &b.to_string(), false);
+    }
+
+    /// Новый чат с выбранной парой. В отличие от смены языков, всегда создаёт
+    /// новую сессию — в том числе когда пользователь оставил ту же пару.
+    fn new_chat_with_languages(&mut self, a: QString, b: QString) {
+        self.apply_languages(&a.to_string(), &b.to_string(), true);
+    }
+
+    fn apply_languages(&mut self, a: &str, b: &str, force_new: bool) {
+        let a = a.to_ascii_lowercase();
+        let b = b.to_ascii_lowercase();
         // На первом запуске пара уже предзаполнена под язык системы; если не
         // записать settings.json, `needs_languages` останется true и обе кнопки
         // записи будут заблокированы. Поэтому при первом запуске сохраняем
         // даже выбранную по умолчанию пару.
         let first_run = self.needs_languages;
-        if !first_run && a == self.settings.lang_a && b == self.settings.lang_b {
+        if !force_new && !first_run && a == self.settings.lang_a && b == self.settings.lang_b {
             return;
         }
         if let Err(e) = self.settings.set_languages(&a, &b) {
@@ -223,7 +236,10 @@ impl AppBridge {
         self.set_error("");
         self.publish();
         let _ = self.missing_models();
-        log::info!("bridge: languages {a} ↔ {b}");
+        log::info!(
+            "bridge: languages {a} ↔ {b}{}",
+            if force_new { " (new chat)" } else { "" }
+        );
     }
 
     /// Начать запись с кнопки языка `lang`.

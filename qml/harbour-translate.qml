@@ -72,6 +72,13 @@ ApplicationWindow {
         pageStack.push(Qt.resolvedUrl("pages/LanguagePage.qml"))
     }
 
+    // Создание чата всегда начинается с выбора языков. Из History после
+    // сохранения возвращаемся в чат, а не обратно в список.
+    function openNewChat(fromHistory) {
+        pageStack.push(Qt.resolvedUrl("pages/LanguagePage.qml"),
+                       { newChat: true, fromHistory: fromHistory === true })
+    }
+
     function openRename(sessionId, title) {
         pageStack.push(Qt.resolvedUrl("pages/RenamePage.qml"),
                        { sessionId: sessionId, initialTitle: title || "" })
