@@ -1,0 +1,329 @@
+//! Text utilities for translation.
+//!
+//! Marian/OPUS-MT models are sentence-level: feeding a whole paragraph often
+//! makes the model translate only the first sentence and emit EOS. We split
+//! input into chunks, translate each chunk separately, and reassemble while
+//! preserving whitespace and paragraph breaks.
+
+/// A piece of input: either translatable text or a separator to keep verbatim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Chunk<'a> {
+    /// Text that should be sent through MT.
+    Text(&'a str),
+    /// Whitespace / paragraph break preserved as-is.
+    Sep(&'a str),
+}
+
+/// Split `text` into translatable chunks, preserving separators.
+///
+/// Splits on paragraph breaks and sentence boundaries so sentence-level MT
+/// models translate the whole input instead of stopping after the first
+/// sentence.
+pub fn split_for_translation(text: &str) -> Vec<Chunk<'_>> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    let mut i = 0;
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+
+    while i < len {
+        // Consume separator run: whitespace including newlines. Paragraph breaks
+        // (blank lines) and single newlines are kept as separators.
+        let sep_start = i;
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i > sep_start {
+            let sep = &text[sep_start..i];
+            // Keep leading whitespace attached to following text only at very
+            // start? No - preserve as separator chunk; callers can decide.
+            // But we want to avoid sending pure whitespace to MT.
+            // If this is at start or end, or it's a paragraph break/newline run,
+            // emit as Sep. For single spaces inside sentences we shouldn't get
+            // here because we split at sentence boundaries.
+            out.push(Chunk::Sep(sep));
+            if i >= len {
+                break;
+            }
+        }
+
+        // Consume a text segment until sentence boundary or paragraph break.
+        let text_start = i;
+        i = consume_sentence(text, i);
+        if i > text_start {
+            let seg = &text[text_start..i];
+            // Trim trailing whitespace from segment into a separator? Keep exact.
+            out.push(Chunk::Text(seg));
+        } else {
+            // Safety: make progress on unexpected input.
+            let ch = text[i..].chars().next().unwrap();
+            out.push(Chunk::Text(&text[i..i + ch.len_utf8()]));
+            i += ch.len_utf8();
+        }
+    }
+
+    coalesce(&mut out);
+    out
+}
+
+/// Consume one sentence/chunk starting at `start`. Stops after sentence-ending
+/// punctuation when followed by whitespace or end-of-text, or before a
+/// paragraph break.
+fn consume_sentence(text: &str, start: usize) -> usize {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut i = start;
+
+    while i < len {
+        let ch = match text[i..].chars().next() {
+            Some(c) => c,
+            None => break,
+        };
+        let ch_len = ch.len_utf8();
+
+        // Paragraph break ahead: stop before it.
+        if ch == '\n' {
+            // If we've already consumed text, look if this is a paragraph break
+            // or a line break that should split.
+            let mut j = i;
+            while j < len && matches!(bytes[j], b' ' | b'\t' | b'\r') {
+                j += 1;
+            }
+            if j < len && bytes[j] == b'\n' {
+                // blank line / paragraph break - end current segment here
+                return i;
+            }
+            // Single newline: treat as boundary if it follows sentence punct,
+            // otherwise keep inside segment? Better split on single newlines too
+            // - they often separate sentences/lines in chat.
+            if is_sentence_end_before(text, i) {
+                return i;
+            }
+            i += ch_len;
+            continue;
+        }
+
+        if is_sentence_punct(ch) {
+            // Consume trailing closing quotes/brackets after punctuation.
+            let mut j = i + ch_len;
+            while j < len {
+                let c2 = match text[j..].chars().next() {
+                    Some(c) => c,
+                    None => break,
+                };
+                if is_closing_punct(c2) {
+                    j += c2.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            // Boundary if followed by whitespace+next text, or end.
+            if j >= len {
+                return j;
+            }
+            let next = text[j..].chars().next().unwrap();
+            if next.is_whitespace() {
+                // Avoid splitting obvious decimal/abbreviation-like cases poorly?
+                // Simple heuristic: if punctuation is '.' and previous char is a
+                // single uppercase letter (initial) or digit, don't split.
+                if ch == '.' && is_abbreviation_dot(text, i) {
+                    i = j;
+                    continue;
+                }
+                // Don't return immediately - but for MT sentence splitting,
+                // returning here is correct.
+                return j;
+            }
+            i = j;
+            continue;
+        }
+
+        i += ch_len;
+    }
+
+    len
+}
+
+fn is_sentence_punct(ch: char) -> bool {
+    matches!(ch, '.' | '!' | '?' | '…' | '。' | '！' | '？')
+}
+
+fn is_closing_punct(ch: char) -> bool {
+    matches!(ch, '"' | '\'' | ')' | ']' | '}' | '»' | '”' | '’' | '›')
+}
+
+fn is_sentence_end_before(text: &str, pos: usize) -> bool {
+    // Check if there's sentence punctuation just before pos (skipping spaces).
+    let before = text[..pos].trim_end();
+    before
+        .chars()
+        .last()
+        .map(is_sentence_punct)
+        .unwrap_or(false)
+}
+
+fn is_abbreviation_dot(text: &str, dot_pos: usize) -> bool {
+    // Heuristic: "Dr.", "Mr.", "e.g." - single letter or short known-ish
+    // pattern before dot. Keep conservative: only skip when previous is a
+    // single ASCII uppercase letter and char before that is start/space.
+    let before = &text[..dot_pos];
+    let mut chars = before.chars().rev();
+    let prev = match chars.next() {
+        Some(c) => c,
+        None => return false,
+    };
+    if prev.is_ascii_digit() {
+        // Decimal number like 3.14 - don't split.
+        let after_dot = text[dot_pos + 1..].chars().next();
+        return after_dot.map(|c| c.is_ascii_digit()).unwrap_or(false);
+    }
+    if prev.is_ascii_uppercase() {
+        let prev2 = chars.next();
+        return match prev2 {
+            None => true,
+            Some(c) => c.is_whitespace() || is_closing_punct(c),
+        };
+    }
+    false
+}
+
+/// Drop empty chunks. Adjacent separators are unlikely given the splitter,
+/// but merge them if they form a contiguous span in the original string.
+fn coalesce(chunks: &mut Vec<Chunk<'_>>) {
+    let mut out: Vec<Chunk<'_>> = Vec::with_capacity(chunks.len());
+    for c in chunks.drain(..) {
+        match c {
+            Chunk::Text(t) if t.is_empty() => {}
+            Chunk::Sep(s) if s.is_empty() => {}
+            Chunk::Sep(s) => {
+                if let Some(Chunk::Sep(prev)) = out.last_mut() {
+                    if let Some(combined) = adjacent_str(prev, s) {
+                        *prev = combined;
+                        continue;
+                    }
+                }
+                out.push(Chunk::Sep(s));
+            }
+            other => out.push(other),
+        }
+    }
+    *chunks = out;
+}
+
+fn adjacent_str<'a>(a: &str, b: &str) -> Option<&'a str> {
+    let a_start = a.as_ptr() as usize;
+    let b_start = b.as_ptr() as usize;
+    if b_start == a_start + a.len() {
+        // Safety: both slices come from the same original &str and are adjacent.
+        Some(unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(a.as_ptr(), a.len() + b.len())) })
+    } else {
+        None
+    }
+}
+
+/// Join translated text chunks back, preserving original separators.
+pub fn join_translated<'a>(original: &[Chunk<'a>], translated: &[String]) -> String {
+    let mut out = String::new();
+    let mut ti = 0;
+    for c in original {
+        match c {
+            Chunk::Sep(s) => out.push_str(s),
+            Chunk::Text(_) => {
+                if let Some(t) = translated.get(ti) {
+                    out.push_str(t);
+                }
+                ti += 1;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts<'a>(chunks: &'a [Chunk<'a>]) -> Vec<&'a str> {
+        chunks
+            .iter()
+            .filter_map(|c| match c {
+                Chunk::Text(t) => Some(*t),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn single_sentence_stays_whole() {
+        let chunks = split_for_translation("Hello, how are you?");
+        assert_eq!(texts(&chunks), vec!["Hello, how are you?"]);
+    }
+
+    #[test]
+    fn two_sentences_split() {
+        let chunks = split_for_translation("I am fine. How are you?");
+        assert_eq!(texts(&chunks), vec!["I am fine.", "How are you?"]);
+    }
+
+    #[test]
+    fn statement_and_question() {
+        let chunks = split_for_translation("Ich gehe nach Hause. Wie geht es dir?");
+        assert_eq!(
+            texts(&chunks),
+            vec!["Ich gehe nach Hause.", "Wie geht es dir?"]
+        );
+    }
+
+    #[test]
+    fn paragraphs_preserved() {
+        let input = "First paragraph.\n\nSecond paragraph. With two sentences.";
+        let chunks = split_for_translation(input);
+        assert_eq!(
+            texts(&chunks),
+            vec!["First paragraph.", "Second paragraph.", "With two sentences."]
+        );
+        let joined = join_translated(
+            &chunks,
+            &[
+                "P1".to_string(),
+                "P2".to_string(),
+                "P3".to_string(),
+            ],
+        );
+        assert_eq!(joined, "P1\n\nP2 P3");
+    }
+
+    #[test]
+    fn multiline_preserved() {
+        let input = "Line one.\nLine two?";
+        let chunks = split_for_translation(input);
+        assert_eq!(texts(&chunks), vec!["Line one.", "Line two?"]);
+        let joined = join_translated(&chunks, &["A".to_string(), "B".to_string()]);
+        assert_eq!(joined, "A\nB");
+    }
+
+    #[test]
+    fn empty_input() {
+        assert!(split_for_translation("").is_empty());
+    }
+
+    #[test]
+    fn german_abbreviation_not_split_badly() {
+        // "z.B." - tricky; we at least should not lose text.
+        let input = "Das ist z.B. gut. Wirklich?";
+        let chunks = split_for_translation(input);
+        let joined = join_translated(&chunks, &texts(&chunks).iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(joined, input);
+    }
+
+    #[test]
+    fn preserves_leading_trailing_whitespace() {
+        let input = "  Hello. Bye.  ";
+        let chunks = split_for_translation(input);
+        let joined = join_translated(&chunks, &["A".to_string(), "B".to_string()]);
+        assert_eq!(joined, "  A B  ");
+    }
+}

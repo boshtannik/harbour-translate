@@ -14,6 +14,7 @@ use std::path::Path;
 
 use crate::catalog::translation_route;
 use crate::engine::{Mt, Stt, Tts};
+use crate::text::{join_translated, split_for_translation, Chunk};
 use crate::{Error, Result};
 
 /// Одна переведённая фраза: и оригинал, и перевод.
@@ -84,6 +85,23 @@ impl<M: Mt, F: FnMut(&str, &str) -> Result<M>> MtRouter<M, F> {
         self.models.contains_key(&(from.to_string(), to.to_string()))
     }
 
+    /// Применить функцию к каждому текстовому куску, сохраняя разделители.
+    fn map_chunks(
+        &mut self,
+        chunks: &[Chunk<'_>],
+        from: &str,
+        to: &str,
+        mut f: impl FnMut(&mut M, &str, &str, &str) -> Result<String>,
+    ) -> Result<String> {
+        let mut translated = Vec::new();
+        for chunk in chunks {
+            if let Chunk::Text(text) = chunk {
+                translated.push(f(self.model(from, to)?, text, from, to)?);
+            }
+        }
+        Ok(join_translated(chunks, &translated))
+    }
+
     /// Модель для пары: взять загруженную или создать через `loader`.
     fn model(&mut self, from: &str, to: &str) -> Result<&mut M> {
         let key = (from.to_string(), to.to_string());
@@ -106,9 +124,17 @@ impl<M: Mt, F: FnMut(&str, &str) -> Result<M> + Send> Mt for MtRouter<M, F> {
         if route.is_empty() {
             return Err(Error::Mt(format!("no route {from} → {to}")));
         }
+        let chunks = split_for_translation(text);
+        // Skip the expensive model work when there is nothing translatable.
+        if !chunks.iter().any(|c| matches!(c, Chunk::Text(_))) {
+            return Ok(text.to_string());
+        }
+
         let mut text = text.to_string();
         for (step_from, step_to) in route {
-            text = self.model(step_from, step_to)?.translate(&text, step_from, step_to)?;
+            text = self.map_chunks(&split_for_translation(&text), step_from, step_to, |m, t, a, b| {
+                m.translate(t, a, b)
+            })?;
         }
         Ok(text)
     }
@@ -179,7 +205,14 @@ impl<S: Stt, M: Mt, T: Tts> Pipeline<S, M, T> {
         if from == to {
             return Ok(text.trim().to_string());
         }
-        let out = self.mt.translate(text.trim(), from, to)?;
+        let chunks = split_for_translation(text.trim());
+        let mut translated = Vec::new();
+        for chunk in &chunks {
+            if let Chunk::Text(t) = chunk {
+                translated.push(self.mt.translate(t, from, to)?);
+            }
+        }
+        let out = join_translated(&chunks, &translated);
         let out = out.trim().to_string();
         if out.is_empty() {
             return Err(Error::Mt("empty translation".to_string()));
@@ -211,7 +244,14 @@ impl<S: Stt, M: Mt, T: Tts> Pipeline<S, M, T> {
         }
 
         on_stage(Stage::Translating);
-        let translated = self.mt.translate(&original, speaker_lang, target_lang)?;
+        let chunks = split_for_translation(&original);
+        let mut translated_chunks = Vec::new();
+        for chunk in &chunks {
+            if let Chunk::Text(t) = chunk {
+                translated_chunks.push(self.mt.translate(t, speaker_lang, target_lang)?);
+            }
+        }
+        let translated = join_translated(&chunks, &translated_chunks);
         let translated = translated.trim().to_string();
         if translated.is_empty() {
             return Err(Error::Mt("empty translation".to_string()));
@@ -335,6 +375,49 @@ mod tests {
         assert_eq!(last.lock().unwrap().as_deref(), Some("salut"));
         assert_eq!(last_lang.lock().unwrap().as_deref(), Some("fr"));
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "salut");
+    }
+
+    #[test]
+    fn translate_text_translates_all_sentences() {
+        let mt = FakeMt::from_pairs(&[
+            ("Hello.", "Hallo."),
+            ("How", "Wie"),
+            ("are", "bist"),
+            ("you?", "du?"),
+        ]);
+        let mut pipe = Pipeline::new(FakeStt::default(), mt, FakeTts::default());
+        let out = pipe
+            .translate_text("Hello. How are you?", "en", "de")
+            .unwrap();
+        assert_eq!(out, "Hallo. Wie bist du?");
+    }
+
+    #[test]
+    fn translate_text_keeps_paragraph_break() {
+        let mt = FakeMt::from_pairs(&[
+            ("One.", "Eins."),
+            ("Two?", "Zwei?"),
+        ]);
+        let mut pipe = Pipeline::new(FakeStt::default(), mt, FakeTts::default());
+        let out = pipe.translate_text("One.\n\nTwo?", "en", "de").unwrap();
+        assert_eq!(out, "Eins.\n\nZwei?");
+    }
+
+    #[test]
+    fn router_translates_every_sentence_through_pivot() {
+        let mut router = MtRouter::new(|_, _| {
+            Ok(FakeMt::from_pairs(&[
+                ("Привет.", "Hi."),
+                ("Как", "How"),
+                ("дела?", "are you?"),
+                ("Hi.", "Salut."),
+                ("How", "Comment"),
+                ("are", "ça"),
+                ("you?", "va?"),
+            ]))
+        });
+        let out = router.translate("Привет. Как дела?", "ru", "fr").unwrap();
+        assert_eq!(out, "Salut. Comment ça va?");
     }
 
     #[test]

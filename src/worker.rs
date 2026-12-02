@@ -123,6 +123,7 @@ impl Mt for AppMt {
         if route.is_empty() {
             return Err(Error::Mt(format!("no route {from} → {to}")));
         }
+        let chunks = translator_core::text::split_for_translation(text);
         let mut text = text.to_string();
         for (a, b) in route {
             let key = (a.to_string(), b.to_string());
@@ -131,7 +132,13 @@ impl Mt for AppMt {
                 self.models.insert(key.clone(), model);
             }
             let model = self.models.get_mut(&key).expect("model was just loaded");
-            text = model.translate(&text, a, b)?;
+            let mut translated = Vec::new();
+            for chunk in &chunks {
+                if let translator_core::text::Chunk::Text(t) = chunk {
+                    translated.push(model.translate(t, a, b)?);
+                }
+            }
+            text = translator_core::text::join_translated(&chunks, &translated);
         }
         Ok(text)
     }

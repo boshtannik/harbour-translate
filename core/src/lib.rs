@@ -19,6 +19,7 @@ pub mod chat;
 pub mod engine;
 pub mod error;
 pub mod pipeline;
+pub mod text;
 pub mod wav;
 
 pub use chat::{
