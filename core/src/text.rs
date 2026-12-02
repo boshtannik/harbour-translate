@@ -192,33 +192,101 @@ fn has_translatable_char(s: &str) -> bool {
 
 /// Byte index just after a URL-like token starting at `start`, if any.
 ///
-/// Covers `http://`, `https://`, `ftp://` and `www.`. Trailing sentence
-/// punctuation (`.`, `?`, `)` …) is left outside the URL so it is preserved by
-/// the normal separator logic.
+/// Covers full URLs (`http://`, `https://`, `ftp://`, `www.`) and bare domains
+/// such as `lingua.com`. Trailing sentence punctuation (`.`, `?`, `)` …) is
+/// left outside the URL so it is preserved by the normal separator logic.
 fn url_at(text: &str, start: usize) -> Option<usize> {
     let rest = &text[start..];
     let lower = rest.to_ascii_lowercase();
     let prefix = ["http://", "https://", "ftp://", "www."];
-    if !prefix.iter().any(|p| lower.starts_with(p)) {
-        return None;
+
+    if prefix.iter().any(|p| lower.starts_with(p)) {
+        return Some(trim_url_tail(text, start, token_end(text, start)));
     }
 
+    let domain_end = bare_domain_end(text, start)?;
+    let next = text[domain_end..].chars().next();
+    let end = if matches!(next, Some('/' | '?' | '#')) {
+        trim_url_tail(text, start, token_end(text, start))
+    } else {
+        domain_end
+    };
+    (end > start).then_some(end)
+}
+
+/// End of the whitespace-delimited token starting at `start`.
+fn token_end(text: &str, start: usize) -> usize {
     let mut end = start;
-    for (off, ch) in rest.char_indices() {
+    for (off, ch) in text[start..].char_indices() {
         if ch.is_whitespace() {
             break;
         }
         end = start + off + ch.len_utf8();
     }
+    end
+}
+
+/// Drop punctuation that belongs to the sentence rather than the URL.
+fn trim_url_tail(text: &str, start: usize, mut end: usize) -> usize {
     while end > start {
-        let ch = text[..end].chars().next_back()?;
+        let Some(ch) = text[..end].chars().next_back() else {
+            break;
+        };
         if matches!(ch, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}') {
             end -= ch.len_utf8();
         } else {
             break;
         }
     }
-    (end > start).then_some(end)
+    end
+}
+
+/// End of a bare domain such as `lingua.com` or `sub.example.org`.
+fn bare_domain_end(text: &str, start: usize) -> Option<usize> {
+    // Не вырезайте «домен» из середины слова.
+    if let Some(prev) = text[..start].chars().next_back() {
+        if prev.is_alphanumeric() || prev == '.' || prev == '_' {
+            return None;
+        }
+    }
+
+    let mut i = start;
+    let mut labels = 0;
+    let mut last_label_start = start;
+    loop {
+        let label_start = i;
+        while i < text.len() {
+            let ch = text[i..].chars().next()?;
+            if ch.is_ascii_alphanumeric() || ch == '-' {
+                i += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if i == label_start {
+            return None;
+        }
+        labels += 1;
+
+        if i < text.len() && text.as_bytes()[i] == b'.' {
+            i += 1;
+            last_label_start = i;
+            if i >= text.len() {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+
+    if labels < 2 {
+        return None;
+    }
+    let tld = &text[last_label_start..i];
+    if tld.len() < 2 || !tld.chars().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    Some(i)
 }
 
 fn is_sentence_punct(ch: char) -> bool {
@@ -420,6 +488,32 @@ mod tests {
         assert_eq!(texts(&chunks), vec!["Всё?"]);
         let joined = join_translated(&chunks, &["Всё klar?".into()]);
         assert_eq!(joined, "www.example.com?x=1 Всё klar?");
+    }
+
+    #[test]
+    fn bare_domain_is_preserved() {
+        let input = "На lingua.com есть тексты. Всё?";
+        let chunks = split_for_translation(input);
+        assert_eq!(texts(&chunks), vec!["На", "есть тексты.", "Всё?"]);
+        let joined = join_translated(
+            &chunks,
+            &["On".into(), "there are texts.".into(), "All?".into()],
+        );
+        assert_eq!(joined, "On lingua.com there are texts. All?");
+    }
+
+    #[test]
+    fn reported_multi_paragraph_text_is_split_completely() {
+        let input = "Хочешь выучить русский язык или улучшить уровень понимания русского? Если твой ответ утвердительный, то ты на нужной странице. На lingua.com есть тексты на русском языке с аудиофайлами и упражнениями для практики и улучшения понимания прочитанного.\n\nНаши тексты на русском написаны преподавателями этого языка и разделены на разные уровни сложности ";
+        let chunks = split_for_translation(input);
+        let parts = texts(&chunks);
+        assert_eq!(parts.len(), 5);
+        assert!(parts.iter().all(|part| !part.contains("lingua.com")));
+        let joined = join_translated(
+            &chunks,
+            &parts.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        );
+        assert_eq!(joined, input);
     }
 
     #[test]
