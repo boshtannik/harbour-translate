@@ -10,6 +10,7 @@ Page {
     property int fromIndex: -1
     property int toIndex: -1
     property bool swapping: false
+    property bool copied: false
     // Пока заполняем списки, не запускаем авто-замену пары.
     property bool loading: true
     property string fromCode: codeAt(fromIndex)
@@ -92,6 +93,26 @@ Page {
         onTriggered: page.applyIndices()
     }
 
+    Timer {
+        id: copiedTimer
+        interval: 1500
+        repeat: false
+        onTriggered: page.copied = false
+    }
+
+    // В Qt 5.6 нет QML-типа Clipboard, зато TextEdit умеет copy().
+    TextEdit {
+        id: copyHelper
+        width: 1
+        height: 1
+        opacity: 0
+        function copyText(value) {
+            text = value
+            selectAll()
+            copy()
+        }
+    }
+
     function swap() {
         if (typeof bridge === "undefined")
             return
@@ -107,6 +128,7 @@ Page {
     function translate() {
         if (typeof bridge === "undefined" || fromCode === toCode || fromCode === "")
             return
+        page.copied = false
         bridge.translate_text(input.text, fromCode, toCode)
     }
 
@@ -207,15 +229,18 @@ Page {
             }
 
             Item {
+                id: inputBox
                 width: parent.width
                 height: input.height
+                property int clearSize: Theme.iconSizeSmall
 
                 TextArea {
                     id: input
                     anchors {
                         left: parent.left
-                        right: clearInput.left
-                        rightMargin: Theme.paddingSmall
+                        right: parent.right
+                        // Оставляем место только под маленький крестик.
+                        rightMargin: inputBox.clearSize + 2 * Theme.paddingSmall
                         top: parent.top
                     }
                     label: qsTr("Text")
@@ -225,15 +250,20 @@ Page {
                 // Крестик очищает и поле ввода, и прошлый результат/ошибку.
                 IconButton {
                     id: clearInput
+                    width: inputBox.clearSize
+                    height: inputBox.clearSize
                     anchors {
                         right: parent.right
-                        rightMargin: Theme.horizontalPageMargin
+                        rightMargin: Theme.paddingSmall
                         verticalCenter: input.verticalCenter
                     }
                     icon.source: "image://theme/icon-m-clear"
+                    icon.sourceSize.width: inputBox.clearSize
+                    icon.sourceSize.height: inputBox.clearSize
                     visible: input.text.length > 0
                     onClicked: {
                         input.text = ""
+                        page.copied = false
                         if (typeof bridge !== "undefined")
                             bridge.clear_text()
                     }
@@ -289,18 +319,40 @@ Page {
                         text: (typeof bridge !== "undefined") ? bridge.text_result : ""
                     }
 
-                    IconButton {
-                        icon.source: app.speaking
-                                     ? "image://theme/icon-m-stop"
-                                     : "image://theme/icon-m-speaker-on"
-                        onClicked: {
-                            if (app.speaking) {
-                                app.stopSpeaking()
-                            } else {
-                                app.armPlayback()
-                                bridge.speak_text(resultLabel.text, page.toCode)
+                    Row {
+                        spacing: Theme.paddingLarge
+
+                        IconButton {
+                            icon.source: app.speaking
+                                         ? "image://theme/icon-m-stop"
+                                         : "image://theme/icon-m-speaker-on"
+                            onClicked: {
+                                if (app.speaking) {
+                                    app.stopSpeaking()
+                                } else {
+                                    app.armPlayback()
+                                    bridge.speak_text(resultLabel.text, page.toCode)
+                                }
                             }
                         }
+
+                        IconButton {
+                            icon.source: "image://theme/icon-m-clipboard"
+                            enabled: resultLabel.text !== ""
+                            onClicked: {
+                                copyHelper.copyText(resultLabel.text)
+                                page.copied = true
+                                copiedTimer.restart()
+                            }
+                        }
+                    }
+
+                    Label {
+                        visible: page.copied
+                        height: visible ? implicitHeight : 0
+                        text: qsTr("Copied")
+                        color: Theme.secondaryColor
+                        font.pixelSize: Theme.fontSizeExtraSmall
                     }
                 }
             }

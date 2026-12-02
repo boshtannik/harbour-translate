@@ -7,13 +7,14 @@
 //!
 //! Pieces without letters or digits (standalone punctuation such as `?!`) are
 //! kept verbatim: models often return an empty translation for them.
+//! URLs are kept verbatim too — OPUS-MT turns them into garbage like `== ==`.
 
 /// A piece of input: either translatable text or a separator to keep verbatim.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Chunk<'a> {
     /// Text that should be sent through MT.
     Text(&'a str),
-    /// Whitespace, paragraph break, or punctuation-only piece kept as-is.
+    /// Whitespace, paragraph break, punctuation, or URL kept as-is.
     Sep(&'a str),
 }
 
@@ -51,6 +52,13 @@ pub fn split_for_translation(text: &str) -> Vec<Chunk<'_>> {
             if i >= len {
                 break;
             }
+        }
+
+        // Ссылки не переводим: OPUS-MT превращает их в «== == ==».
+        if let Some(end) = url_at(text, i) {
+            out.push(Chunk::Sep(&text[i..end]));
+            i = end;
+            continue;
         }
 
         // Consume a text segment until sentence boundary or paragraph break.
@@ -97,6 +105,22 @@ fn consume_sentence(text: &str, start: usize) -> usize {
             None => break,
         };
         let ch_len = ch.len_utf8();
+
+        // Оставьте пробел перед ссылкой разделителем, а не хвостом текста.
+        if ch.is_whitespace() {
+            let mut j = i;
+            while j < len && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < len && url_at(text, j).is_some() {
+                return i;
+            }
+        }
+
+        // Ссылка посреди предложения: вырежем её отдельным куском.
+        if i > start && url_at(text, i).is_some() {
+            return i;
+        }
 
         // Paragraph break ahead: stop before it.
         if ch == '\n' {
@@ -164,6 +188,37 @@ fn consume_sentence(text: &str, start: usize) -> usize {
 /// Whether a chunk contains a letter or a digit — only such chunks go to MT.
 fn has_translatable_char(s: &str) -> bool {
     s.chars().any(|c| c.is_alphanumeric())
+}
+
+/// Byte index just after a URL-like token starting at `start`, if any.
+///
+/// Covers `http://`, `https://`, `ftp://` and `www.`. Trailing sentence
+/// punctuation (`.`, `?`, `)` …) is left outside the URL so it is preserved by
+/// the normal separator logic.
+fn url_at(text: &str, start: usize) -> Option<usize> {
+    let rest = &text[start..];
+    let lower = rest.to_ascii_lowercase();
+    let prefix = ["http://", "https://", "ftp://", "www."];
+    if !prefix.iter().any(|p| lower.starts_with(p)) {
+        return None;
+    }
+
+    let mut end = start;
+    for (off, ch) in rest.char_indices() {
+        if ch.is_whitespace() {
+            break;
+        }
+        end = start + off + ch.len_utf8();
+    }
+    while end > start {
+        let ch = text[..end].chars().next_back()?;
+        if matches!(ch, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}') {
+            end -= ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    (end > start).then_some(end)
 }
 
 fn is_sentence_punct(ch: char) -> bool {
@@ -348,6 +403,23 @@ mod tests {
         let chunks = split_for_translation(input);
         let joined = join_translated(&chunks, &["A".to_string(), "B".to_string()]);
         assert_eq!(joined, "  A B  ");
+    }
+
+    #[test]
+    fn urls_are_preserved_verbatim() {
+        let input = "Смотри https://example.com/a?b=1. Всё понятно?";
+        let chunks = split_for_translation(input);
+        assert_eq!(texts(&chunks), vec!["Смотри", "Всё понятно?"]);
+        let joined = join_translated(&chunks, &["Look".into(), "Everything clear?".into()]);
+        assert_eq!(joined, "Look https://example.com/a?b=1. Everything clear?");
+    }
+
+    #[test]
+    fn url_at_start_is_not_translated() {
+        let chunks = split_for_translation("www.example.com?x=1 Всё?");
+        assert_eq!(texts(&chunks), vec!["Всё?"]);
+        let joined = join_translated(&chunks, &["Всё klar?".into()]);
+        assert_eq!(joined, "www.example.com?x=1 Всё klar?");
     }
 
     #[test]
