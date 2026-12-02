@@ -4,13 +4,16 @@
 //! makes the model translate only the first sentence and emit EOS. We split
 //! input into chunks, translate each chunk separately, and reassemble while
 //! preserving whitespace and paragraph breaks.
+//!
+//! Pieces without letters or digits (standalone punctuation such as `?!`) are
+//! kept verbatim: models often return an empty translation for them.
 
 /// A piece of input: either translatable text or a separator to keep verbatim.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Chunk<'a> {
     /// Text that should be sent through MT.
     Text(&'a str),
-    /// Whitespace / paragraph break preserved as-is.
+    /// Whitespace, paragraph break, or punctuation-only piece kept as-is.
     Sep(&'a str),
 }
 
@@ -55,12 +58,23 @@ pub fn split_for_translation(text: &str) -> Vec<Chunk<'_>> {
         i = consume_sentence(text, i);
         if i > text_start {
             let seg = &text[text_start..i];
-            // Trim trailing whitespace from segment into a separator? Keep exact.
-            out.push(Chunk::Text(seg));
+            // Standalone punctuation has nothing to translate and makes some
+            // OPUS-MT models return an empty string (which aborted the whole
+            // text translation). Keep it verbatim instead.
+            if has_translatable_char(seg) {
+                out.push(Chunk::Text(seg));
+            } else {
+                out.push(Chunk::Sep(seg));
+            }
         } else {
             // Safety: make progress on unexpected input.
             let ch = text[i..].chars().next().unwrap();
-            out.push(Chunk::Text(&text[i..i + ch.len_utf8()]));
+            let one = &text[i..i + ch.len_utf8()];
+            if has_translatable_char(one) {
+                out.push(Chunk::Text(one));
+            } else {
+                out.push(Chunk::Sep(one));
+            }
             i += ch.len_utf8();
         }
     }
@@ -147,6 +161,11 @@ fn consume_sentence(text: &str, start: usize) -> usize {
     len
 }
 
+/// Whether a chunk contains a letter or a digit — only such chunks go to MT.
+fn has_translatable_char(s: &str) -> bool {
+    s.chars().any(|c| c.is_alphanumeric())
+}
+
 fn is_sentence_punct(ch: char) -> bool {
     matches!(ch, '.' | '!' | '?' | '…' | '。' | '！' | '？')
 }
@@ -231,9 +250,13 @@ pub fn join_translated<'a>(original: &[Chunk<'a>], translated: &[String]) -> Str
     for c in original {
         match c {
             Chunk::Sep(s) => out.push_str(s),
-            Chunk::Text(_) => {
-                if let Some(t) = translated.get(ti) {
-                    out.push_str(t);
+            Chunk::Text(original) => {
+                // A model may return an empty string for a chunk; never drop
+                // the user's text because of that. Missing/empty output means
+                // "keep the original chunk".
+                match translated.get(ti) {
+                    Some(t) if !t.is_empty() => out.push_str(t),
+                    _ => out.push_str(original),
                 }
                 ti += 1;
             }
@@ -325,5 +348,30 @@ mod tests {
         let chunks = split_for_translation(input);
         let joined = join_translated(&chunks, &["A".to_string(), "B".to_string()]);
         assert_eq!(joined, "  A B  ");
+    }
+
+    #[test]
+    fn punctuation_only_piece_is_not_sent_to_mt() {
+        let chunks = split_for_translation("Hi. ?! Bye?");
+        assert_eq!(texts(&chunks), vec!["Hi.", "Bye?"]);
+        assert!(chunks.iter().all(|c| match c {
+            Chunk::Text(t) => has_translatable_char(t),
+            Chunk::Sep(_) => true,
+        }));
+        let joined = join_translated(&chunks, &["Hallo.".into(), "Tschüss?".into()]);
+        assert_eq!(joined, "Hallo. ?! Tschüss?");
+    }
+
+    #[test]
+    fn join_keeps_original_when_translation_is_missing_or_empty() {
+        let chunks = split_for_translation("One. Two?");
+        assert_eq!(
+            join_translated(&chunks, &["Eins.".into()]),
+            "Eins. Two?"
+        );
+        assert_eq!(
+            join_translated(&chunks, &["Eins.".into(), String::new()]),
+            "Eins. Two?"
+        );
     }
 }

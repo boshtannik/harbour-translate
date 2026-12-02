@@ -146,10 +146,8 @@ impl Mt for MarianMt {
         let out = self
             .run(text)
             .map_err(|e| Error::Mt(format!("marian: {e}")))?;
-        let out = out.trim().to_string();
-        if out.is_empty() {
-            return Err(Error::Mt("empty translation".to_string()));
-        }
-        Ok(out)
+        // Пустой вывод отдельного куска — не ошибка всего перевода: вызывающий
+        // `translate_chunked` подставит исходный текст и продолжит.
+        Ok(out.trim().to_string())
     }
 }

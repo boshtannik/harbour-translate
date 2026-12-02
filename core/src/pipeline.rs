@@ -85,23 +85,6 @@ impl<M: Mt, F: FnMut(&str, &str) -> Result<M>> MtRouter<M, F> {
         self.models.contains_key(&(from.to_string(), to.to_string()))
     }
 
-    /// Применить функцию к каждому текстовому куску, сохраняя разделители.
-    fn map_chunks(
-        &mut self,
-        chunks: &[Chunk<'_>],
-        from: &str,
-        to: &str,
-        mut f: impl FnMut(&mut M, &str, &str, &str) -> Result<String>,
-    ) -> Result<String> {
-        let mut translated = Vec::new();
-        for chunk in chunks {
-            if let Chunk::Text(text) = chunk {
-                translated.push(f(self.model(from, to)?, text, from, to)?);
-            }
-        }
-        Ok(join_translated(chunks, &translated))
-    }
-
     /// Модель для пары: взять загруженную или создать через `loader`.
     fn model(&mut self, from: &str, to: &str) -> Result<&mut M> {
         let key = (from.to_string(), to.to_string());
@@ -124,20 +107,42 @@ impl<M: Mt, F: FnMut(&str, &str) -> Result<M> + Send> Mt for MtRouter<M, F> {
         if route.is_empty() {
             return Err(Error::Mt(format!("no route {from} → {to}")));
         }
-        let chunks = split_for_translation(text);
-        // Skip the expensive model work when there is nothing translatable.
-        if !chunks.iter().any(|c| matches!(c, Chunk::Text(_))) {
-            return Ok(text.to_string());
-        }
-
         let mut text = text.to_string();
         for (step_from, step_to) in route {
-            text = self.map_chunks(&split_for_translation(&text), step_from, step_to, |m, t, a, b| {
-                m.translate(t, a, b)
-            })?;
+            // Каждый шаг маршрута видит уже переведённый текст: русские куски
+            // не должны попасть в модель en→de.
+            text = translate_chunked(self.model(step_from, step_to)?, &text, step_from, step_to)?;
         }
         Ok(text)
     }
+}
+
+/// Перевести текст кусками, сохранив разделители и абзацы.
+///
+/// Используется и в ядре, и в `AppMt` из GUI. Если модель вернула пустоту для
+/// отдельного куска, оставляем исходный кусок: лучше показать часть без
+/// перевода, чем упасть всей фразе с «empty translation».
+pub fn translate_chunked<M: Mt>(
+    mt: &mut M,
+    text: &str,
+    from: &str,
+    to: &str,
+) -> Result<String> {
+    let chunks = split_for_translation(text);
+    let mut translated = Vec::new();
+    for chunk in &chunks {
+        if let Chunk::Text(part) = chunk {
+            match mt.translate(part, from, to) {
+                Ok(out) if !out.trim().is_empty() => translated.push(out.trim().to_string()),
+                Ok(_) => {
+                    log::warn!("mt: empty translation for {part:?}, keeping original");
+                    translated.push((*part).to_string());
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(join_translated(&chunks, &translated))
 }
 
 /// Внутренность роутера голосов: сами голоса и загрузчик.
@@ -205,14 +210,7 @@ impl<S: Stt, M: Mt, T: Tts> Pipeline<S, M, T> {
         if from == to {
             return Ok(text.trim().to_string());
         }
-        let chunks = split_for_translation(text.trim());
-        let mut translated = Vec::new();
-        for chunk in &chunks {
-            if let Chunk::Text(t) = chunk {
-                translated.push(self.mt.translate(t, from, to)?);
-            }
-        }
-        let out = join_translated(&chunks, &translated);
+        let out = translate_chunked(&mut self.mt, text.trim(), from, to)?;
         let out = out.trim().to_string();
         if out.is_empty() {
             return Err(Error::Mt("empty translation".to_string()));
@@ -244,14 +242,7 @@ impl<S: Stt, M: Mt, T: Tts> Pipeline<S, M, T> {
         }
 
         on_stage(Stage::Translating);
-        let chunks = split_for_translation(&original);
-        let mut translated_chunks = Vec::new();
-        for chunk in &chunks {
-            if let Chunk::Text(t) = chunk {
-                translated_chunks.push(self.mt.translate(t, speaker_lang, target_lang)?);
-            }
-        }
-        let translated = join_translated(&chunks, &translated_chunks);
+        let translated = translate_chunked(&mut self.mt, &original, speaker_lang, target_lang)?;
         let translated = translated.trim().to_string();
         if translated.is_empty() {
             return Err(Error::Mt("empty translation".to_string()));
@@ -289,7 +280,21 @@ impl<S: Stt, M: Mt, T: Tts> Pipeline<S, M, T> {
 mod tests {
     use super::*;
     use crate::engine::fake::{FakeMt, FakeStt, FakeTts};
+    use crate::engine::Mt;
     use std::sync::{Arc, Mutex};
+
+    /// Модель, которая «не смогла» перевести один конкретный кусок.
+    struct EmptyFor<'a>(&'a str);
+
+    impl Mt for EmptyFor<'_> {
+        fn translate(&mut self, text: &str, _from: &str, _to: &str) -> Result<String> {
+            if text == self.0 {
+                Ok(String::new())
+            } else {
+                Ok(format!("<{text}>"))
+            }
+        }
+    }
 
     fn touch(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join("translator-core-tests");
@@ -401,6 +406,29 @@ mod tests {
         let mut pipe = Pipeline::new(FakeStt::default(), mt, FakeTts::default());
         let out = pipe.translate_text("One.\n\nTwo?", "en", "de").unwrap();
         assert_eq!(out, "Eins.\n\nZwei?");
+    }
+
+    #[test]
+    fn empty_model_output_does_not_fail_whole_text() {
+        let mut pipe = Pipeline::new(
+            FakeStt::default(),
+            EmptyFor("Two?"),
+            FakeTts::default(),
+        );
+        let out = pipe.translate_text("One. Two?", "en", "de").unwrap();
+        assert_eq!(out, "<One.> Two?");
+    }
+
+    #[test]
+    fn punctuation_only_chunks_are_not_sent_to_mt() {
+        let mut mt = FakeMt::default();
+        let calls = mt.calls.clone();
+        let out = translate_chunked(&mut mt, "Hi. ?! Bye?", "en", "de").unwrap();
+        assert_eq!(
+            &*calls.lock().unwrap(),
+            &["Hi.".to_string(), "Bye?".to_string()]
+        );
+        assert_eq!(out, "?Hi. ?! ?Bye?");
     }
 
     #[test]

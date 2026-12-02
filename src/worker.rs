@@ -53,6 +53,8 @@ pub enum WorkerEvent {
     Translated { id: u64, phrase: Phrase },
     /// Текстовый перевод готов (id — номер запроса, чтобы отбросить старый).
     TextTranslated { id: u64, text: String },
+    /// Ошибка текстового перевода (id — номер запроса, чтобы отбросить старый).
+    TextFailed { id: u64, error: String },
     /// Озвучка готова.
     Spoken { id: u64, path: PathBuf },
     /// Прогресс первого запуска: что качаем, сколько уже и сколько всего.
@@ -131,14 +133,9 @@ impl Mt for AppMt {
                 self.models.insert(key.clone(), model);
             }
             let model = self.models.get_mut(&key).expect("model was just loaded");
-            let chunks = translator_core::text::split_for_translation(&text);
-            let mut translated = Vec::new();
-            for chunk in &chunks {
-                if let translator_core::text::Chunk::Text(t) = chunk {
-                    translated.push(model.translate(t, a, b)?);
-                }
-            }
-            text = translator_core::text::join_translated(&chunks, &translated);
+            // После каждого шага маршрута текст уже другой: режем заново,
+            // иначе русские куски уйдут в модель en→de.
+            text = translator_core::pipeline::translate_chunked(model, &text, a, b)?;
         }
         Ok(text)
     }
@@ -296,8 +293,8 @@ fn run(settings: Settings, rx: mpsc::Receiver<Job>, events: Sender<WorkerEvent>)
                     }
                     Err(e) => {
                         log::warn!("worker: text translation failed: {e}");
-                        let _ = events.send(WorkerEvent::Failed {
-                            id: None,
+                        let _ = events.send(WorkerEvent::TextFailed {
+                            id,
                             error: e.to_string(),
                         });
                     }

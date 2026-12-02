@@ -116,6 +116,8 @@ pub struct AppBridge {
     speak: qt_method!(fn(&mut self, id: QString, lang: QString)),
     /// Перевести набранный текст (режим текстового перевода).
     translate_text: qt_method!(fn(&mut self, text: QString, from: QString, to: QString)),
+    /// Очистить результат текстового перевода и ошибку (кнопка «×»).
+    clear_text: qt_method!(fn(&mut self)),
     /// Озвучить результат текстового перевода.
     speak_text: qt_method!(fn(&mut self, text: QString, lang: QString)),
     cancel: qt_method!(fn(&mut self)),
@@ -193,6 +195,7 @@ impl Default for AppBridge {
             ptt_stop: Default::default(),
             speak: Default::default(),
             translate_text: Default::default(),
+            clear_text: Default::default(),
             speak_text: Default::default(),
             cancel: Default::default(),
             new_chat: Default::default(),
@@ -404,6 +407,20 @@ impl AppBridge {
                 from,
                 to,
             });
+        }
+    }
+
+    /// Сбросить результат/ошибку текстового перевода. Старый запрос больше
+    /// не должен показываться, даже если worker ещё в работе.
+    fn clear_text(&mut self) {
+        self.text_request_id += 1;
+        self.text_result = QString::default();
+        self.text_result_changed();
+        self.set_error("");
+        if self.text_busy {
+            self.text_busy = false;
+            self.text_busy_changed();
+            self.set_status(STATUS_IDLE);
         }
     }
 
@@ -671,21 +688,23 @@ impl AppBridge {
                 self.set_status(STATUS_IDLE);
                 self.set_stage("idle");
             }
+            WorkerEvent::TextFailed { id, error } => {
+                if id != self.text_request_id {
+                    return;
+                }
+                log::warn!("bridge: text failed: {error}");
+                self.text_busy = false;
+                self.text_busy_changed();
+                self.text_result = QString::default();
+                self.text_result_changed();
+                let user_error = self.user_error(&error);
+                self.set_error(&user_error);
+                self.set_status(STATUS_ERROR);
+                self.set_stage("idle");
+            }
             WorkerEvent::Failed { id, error } => {
                 log::warn!("bridge: failed: {error}");
-                // Пользователь не должен видеть пути к файлам. Если не хватает
-                // файлов перевода, показываем понятный текст и заново включаем
-                // баннер подготовки с кнопкой «Продолжить».
-                let missing_file = error.contains("Нет такого файла")
-                    || error.contains("No such file")
-                    || error.contains("os error 2");
-                let user_error = if missing_file {
-                    let _ = self.missing_models();
-                    "Не хватает файлов для перевода. Подключитесь к сети и нажмите «Продолжить»."
-                        .to_string()
-                } else {
-                    error.clone()
-                };
+                let user_error = self.user_error(&error);
                 if let Some(id) = id {
                     if let Some(message) = self.chat.message_mut(id) {
                         message.state = MessageState::Failed;
@@ -774,6 +793,20 @@ impl AppBridge {
         if self.lang_b != b {
             self.lang_b = b;
             self.languages_changed();
+        }
+    }
+
+    /// Скрыть пути к файлам: показать понятную подсказку вместо «No such file».
+    fn user_error(&mut self, error: &str) -> String {
+        let missing_file = error.contains("Нет такого файла")
+            || error.contains("No such file")
+            || error.contains("os error 2");
+        if missing_file {
+            let _ = self.missing_models();
+            "Не хватает файлов для перевода. Подключитесь к сети и нажмите «Продолжить»."
+                .to_string()
+        } else {
+            error.to_string()
         }
     }
 

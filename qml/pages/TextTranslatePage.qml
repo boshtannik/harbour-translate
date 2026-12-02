@@ -206,11 +206,38 @@ Page {
                 onClicked: page.swap()
             }
 
-            TextArea {
-                id: input
+            Item {
                 width: parent.width
-                label: qsTr("Text")
-                placeholderText: qsTr("Type text here")
+                height: input.height
+
+                TextArea {
+                    id: input
+                    anchors {
+                        left: parent.left
+                        right: clearInput.left
+                        rightMargin: Theme.paddingSmall
+                        top: parent.top
+                    }
+                    label: qsTr("Text")
+                    placeholderText: qsTr("Type text here")
+                }
+
+                // Крестик очищает и поле ввода, и прошлый результат/ошибку.
+                IconButton {
+                    id: clearInput
+                    anchors {
+                        right: parent.right
+                        rightMargin: Theme.horizontalPageMargin
+                        verticalCenter: input.verticalCenter
+                    }
+                    icon.source: "image://theme/icon-m-clear"
+                    visible: input.text.length > 0
+                    onClicked: {
+                        input.text = ""
+                        if (typeof bridge !== "undefined")
+                            bridge.clear_text()
+                    }
+                }
             }
 
             Button {
