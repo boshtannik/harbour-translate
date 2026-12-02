@@ -72,12 +72,33 @@ impl WhisperCli {
     }
 }
 
+/// До какой длины добивать короткие записи перед повтором.
+///
+/// whisper.cpp 1.5.4 возвращает пустую строку для совсем коротких файлов;
+/// 1.2 c достаточно, чтобы модель услышала односложное слово вроде «Da».
+const MIN_SPEECH_SECONDS: f64 = 1.2;
+
 impl Stt for WhisperCli {
     fn transcribe(&self, wav: &Path, lang: &str) -> Result<String> {
         let ctx = wav::audio_ctx_for(wav).unwrap_or(0);
         // Обрезанное окно может не поймать очень короткую фразу — тогда один
         // повтор с полным окном (дороже, но лучше пустого результата).
         let mut text = self.run(wav, lang, ctx)?;
+        if text.trim().is_empty() {
+            // Сначала пробуем тот же `ctx`, но на копии, добитой тишиной до
+            // 1.2 c: это лечит пустой ответ whisper на записях короче секунды.
+            let padded = padded_path();
+            match wav::pad_to_min_duration(wav, &padded, MIN_SPEECH_SECONDS) {
+                Ok(true) => {
+                    log::warn!("STT: пусто при ctx={ctx}, повтор на записи с тишиной");
+                    let retry = self.run(&padded, lang, ctx);
+                    let _ = std::fs::remove_file(&padded);
+                    text = retry?;
+                }
+                Ok(false) => {}
+                Err(e) => log::warn!("STT: не удалось добить тишину: {e}"),
+            }
+        }
         if text.trim().is_empty() {
             log::warn!("STT: пусто при ctx={ctx}, повтор с полным окном");
             text = self.run(wav, lang, 0)?;
@@ -87,6 +108,18 @@ impl Stt for WhisperCli {
         }
         Ok(text)
     }
+}
+
+/// Уникальный путь во временном каталоге для копии с тишиной.
+fn padded_path() -> PathBuf {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!(
+        "harbour-translate-stt-{}-{stamp}.wav",
+        std::process::id()
+    ))
 }
 
 /// Убрать служебные строки `whisper-cli` (`system_info:`, `main:`, тайминги).
@@ -139,6 +172,65 @@ pub fn is_no_speech(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 16 кГц моно s16le WAV с `samples` нулевыми отсчётами.
+    fn wav_bytes(samples: u32) -> Vec<u8> {
+        let data_len = samples * 2;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&16_000u32.to_le_bytes());
+        bytes.extend_from_slice(&32_000u32.to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        bytes.extend(std::iter::repeat(0u8).take(data_len as usize));
+        bytes
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retries_short_audio_with_padded_copy() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "translator-core-whisper-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("short.wav");
+        std::fs::write(&wav, wav_bytes(8000)).unwrap();
+
+        let bin = dir.join("fake-whisper.sh");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\n\
+             while [ $# -gt 0 ]; do\n\
+               if [ \"$1\" = \"-f\" ]; then f=\"$2\"; fi\n\
+               shift\n\
+             done\n\
+             case \"$f\" in\n\
+               *short.wav) ;;\n\
+               *) echo \"Da.\" ;;\n\
+             esac\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&bin, perms).unwrap();
+
+        let stt = WhisperCli::new(&bin, dir.join("model.bin")).with_threads(1);
+        assert_eq!(stt.transcribe(&wav, "de").unwrap(), "Da.");
+    }
 
     #[test]
     fn strips_service_lines() {
