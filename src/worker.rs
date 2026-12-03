@@ -36,11 +36,7 @@ pub enum Job {
         to: String,
     },
     /// Озвучить готовый текст по кнопке на сообщении.
-    Speak {
-        id: u64,
-        text: String,
-        lang: String,
-    },
+    Speak { id: u64, text: String, lang: String },
     /// Скачать недостающие файлы для выбранной пары языков (первый запуск).
     DownloadModels { models: Vec<&'static ModelFile> },
 }
@@ -57,9 +53,11 @@ pub enum WorkerEvent {
     TextFailed { id: u64, error: String },
     /// Озвучка готова.
     Spoken { id: u64, path: PathBuf },
-    /// Прогресс первого запуска: что качаем, сколько уже и сколько всего.
+    /// Общий прогресс первого запуска: какой набор по счёту, сколько всего
+    /// наборов, сколько байт уже скачано и сколько всего.
     ModelProgress {
-        label: String,
+        set_index: usize,
+        set_count: usize,
         done: u64,
         total: u64,
     },
@@ -108,10 +106,7 @@ impl AppMt {
     }
 
     fn load(&self, from: &str, to: &str) -> Result<MarianMt> {
-        let dir = self
-            .settings
-            .mt_dir(from, to)
-            .map_err(Error::Mt)?;
+        let dir = self.settings.mt_dir(from, to).map_err(Error::Mt)?;
         MarianMt::load(dir)
     }
 }
@@ -156,10 +151,7 @@ impl AppTts {
     }
 
     fn load(&self, lang: &str) -> Result<Piper> {
-        let (home, onnx, json) = self
-            .settings
-            .tts_paths(lang)
-            .map_err(Error::Tts)?;
+        let (home, onnx, json) = self.settings.tts_paths(lang).map_err(Error::Tts)?;
         Ok(Piper::new(home, onnx, json))
     }
 }
@@ -168,9 +160,7 @@ impl Tts for AppTts {
     fn synthesize(&self, text: &str, lang: &str, out: &std::path::Path) -> Result<()> {
         if !self.voices.borrow().contains_key(lang) {
             let voice = self.load(lang)?;
-            self.voices
-                .borrow_mut()
-                .insert(lang.to_string(), voice);
+            self.voices.borrow_mut().insert(lang.to_string(), voice);
         }
         self.voices
             .borrow()
@@ -194,17 +184,45 @@ fn run(settings: Settings, rx: mpsc::Receiver<Job>, events: Sender<WorkerEvent>)
                 let _ = events.send(WorkerEvent::ModelsReady);
                 continue;
             }
+            // Считаем прогресс по всем файлам сразу, а не по текущему: иначе
+            // после 100% первого файла следующий начинается «с нуля» и это
+            // выглядит как повторная загрузка. Отдельно считаем наборы, чтобы
+            // показать «1/4».
+            let total_bytes = crate::models::pending_bytes(&pending);
+            let mut set_ids: Vec<&'static str> = Vec::new();
+            for item in &pending {
+                if !set_ids.contains(&item.model.id) {
+                    set_ids.push(item.model.id);
+                }
+            }
+            let set_count = set_ids.len();
             let mut last = 0u64;
-            let result = crate::models::download_all(&pending, |item, done, total| {
+            let result = crate::models::download_all(&pending, |item, done, _file_total| {
+                let set_index = set_ids
+                    .iter()
+                    .position(|id| *id == item.model.id)
+                    .map(|index| index + 1)
+                    .unwrap_or(1);
+                let item_index = pending
+                    .iter()
+                    .position(|p| {
+                        p.model.id == item.model.id && p.file.filename == item.file.filename
+                    })
+                    .unwrap_or(0);
+                let base: u64 = pending[..item_index].iter().map(|p| p.file.bytes).sum();
+                let overall_done = (base + done).min(total_bytes);
                 // Не спамим UI: событие на каждые ~1% (и на финальные 100%).
-                if done != total && done.saturating_sub(last) < (total / 100).max(1) {
+                if overall_done != total_bytes
+                    && overall_done.saturating_sub(last) < (total_bytes / 100).max(1)
+                {
                     return;
                 }
-                last = done;
+                last = overall_done;
                 let _ = events.send(WorkerEvent::ModelProgress {
-                    label: item.label(),
-                    done,
-                    total,
+                    set_index,
+                    set_count,
+                    done: overall_done,
+                    total: total_bytes,
                 });
             });
             match result {
@@ -226,7 +244,10 @@ fn run(settings: Settings, rx: mpsc::Receiver<Job>, events: Sender<WorkerEvent>)
             if !missing.is_empty() {
                 let msg = format!("missing files: {}", missing.join(", "));
                 log::error!("{msg}");
-                let _ = events.send(WorkerEvent::Failed { id: None, error: msg });
+                let _ = events.send(WorkerEvent::Failed {
+                    id: None,
+                    error: msg,
+                });
                 continue;
             }
             let _ = events.send(WorkerEvent::Stage(Stage::Idle));

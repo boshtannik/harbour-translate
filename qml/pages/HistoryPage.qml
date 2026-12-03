@@ -20,7 +20,7 @@ Page {
     }
 
     function queueDelete(id) {
-        if (page.pendingIds.indexOf(id) >= 0)
+        if (page.pendingIds.indexOf(id) >= 0 || clearRemorse.active)
             return
         page.pendingIds.push(id)
         page.pendingIds = page.pendingIds.slice()
@@ -32,6 +32,24 @@ Page {
         id: deleteRemorse
         onTriggered: page.commitDeletes()
         onCanceled: page.pendingIds = []
+    }
+
+    // «Удалить всё» стоит первым пунктом меню (до него труднее дотянуться) и
+    // даёт 8 секунд на отмену: историю нельзя восстановить после очистки.
+    function queueClearAll() {
+        if (page.sessions.length === 0 || clearRemorse.active || deleteRemorse.active)
+            return
+        clearRemorse.execute(qsTr("Deleted all conversations"), undefined, 8000)
+    }
+
+    function commitClearAll() {
+        if (typeof bridge !== "undefined")
+            bridge.clear_history()
+    }
+
+    RemorsePopup {
+        id: clearRemorse
+        onTriggered: page.commitClearAll()
     }
 
     function reload() {
@@ -77,9 +95,19 @@ Page {
         header: PageHeader { title: qsTr("History") }
 
         PullDownMenu {
+            // Самый первый пункт: очистка истории с отменой по таймеру.
+            MenuItem {
+                text: qsTr("Delete all")
+                enabled: page.sessions.length > 0 && !deleteRemorse.active
+                onClicked: page.queueClearAll()
+            }
             MenuItem {
                 text: qsTr("Languages")
                 onClicked: app.openLanguages()
+            }
+            MenuItem {
+                text: qsTr("Settings")
+                onClicked: app.openSettings()
             }
             MenuItem {
                 text: qsTr("New chat")

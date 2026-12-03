@@ -285,15 +285,15 @@ Page {
             }
         }
 
-        // Две точки показывают активный чат; нажатие переключает его же.
-        // Основной жест — свайп влево/вправо по области чатов.
+        // Подсказка вместо точек: стрелка показывает, куда свайпнуть, а код
+        // языка — какой чат откроется. Нажатие переключает так же, как свайп.
         MouseArea {
             anchors {
                 horizontalCenter: parent.horizontalCenter
                 bottom: parent.bottom
                 bottomMargin: Theme.paddingLarge
             }
-            width: indicatorDots.width + Theme.paddingLarge
+            width: swipeHint.width + Theme.paddingLarge
             height: Theme.itemSizeSmall
 
             onClicked: {
@@ -302,31 +302,19 @@ Page {
                 snapAnimation.start()
             }
 
-            Row {
-                id: indicatorDots
+            Label {
+                id: swipeHint
                 anchors.centerIn: parent
-                spacing: Theme.paddingSmall
-
-                Rectangle {
-                    width: Theme.paddingSmall
-                    height: width
-                    radius: width / 2
-                    color: chats.activeIndex === 0 ? Theme.highlightColor : Theme.secondaryColor
-                    opacity: chats.activeIndex === 0 ? 1.0 : 0.5
-                }
-
-                Label {
-                    font.pixelSize: Theme.fontSizeExtraSmall
-                    color: Theme.secondaryColor
-                    text: "↔"
-                }
-
-                Rectangle {
-                    width: Theme.paddingSmall
-                    height: width
-                    radius: width / 2
-                    color: chats.activeIndex === 1 ? Theme.highlightColor : Theme.secondaryColor
-                    opacity: chats.activeIndex === 1 ? 1.0 : 0.5
+                font.pixelSize: Theme.fontSizeSmall
+                color: Theme.secondaryColor
+                text: {
+                    if (typeof bridge === "undefined")
+                        return ""
+                    // Активен левый чат → следующий справа, свайп влево.
+                    if (chats.activeIndex === 0)
+                        return "← " + bridge.lang_b.toUpperCase()
+                    // Активен правый чат → следующий слева, свайп вправо.
+                    return bridge.lang_a.toUpperCase() + " →"
                 }
             }
         }

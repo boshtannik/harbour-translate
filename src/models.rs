@@ -77,7 +77,11 @@ pub fn download_all(
         if target.exists() {
             continue;
         }
-        log::info!("models: downloading {} ({} B)", item.file.url, item.file.bytes);
+        log::info!(
+            "models: downloading {} ({} B)",
+            item.file.url,
+            item.file.bytes
+        );
         fetch(item, &target, &mut on_progress)?;
         let size = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
         if item.file.bytes > 0 && size != item.file.bytes {

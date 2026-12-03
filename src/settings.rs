@@ -106,6 +106,145 @@ pub fn model_search_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// Набор, который уже лежит на устройстве: свой или взятый у другого
+/// приложения. `owned == false` означает «только чтение»: такой каталог
+/// нельзя удалять из настроек.
+#[derive(Debug, Clone)]
+pub struct InstalledModel {
+    /// Описание из каталога.
+    pub model: &'static catalog::ModelFile,
+    /// Каталог принадлежит `harbour-translate`.
+    pub owned: bool,
+    /// Все файлы каталога на месте (для своих — может быть недокачанный набор).
+    pub complete: bool,
+    /// Сколько байт занимает на диске.
+    pub bytes: u64,
+}
+
+impl InstalledModel {
+    /// Человеческий тип набора: распознавание, голос или перевод.
+    pub fn kind(&self) -> &'static str {
+        if self.model.id == catalog::WHISPER_SMALL.id {
+            "speech"
+        } else if self.model.is_voice() {
+            "voice"
+        } else {
+            "translation"
+        }
+    }
+}
+
+/// Порядок в списке настроек: сначала распознавание, затем голоса, затем
+/// переводы. Внутри группы — по языкам.
+fn installed_rank(model: &catalog::ModelFile) -> (u8, &'static str, &'static str) {
+    let kind = if model.id == catalog::WHISPER_SMALL.id {
+        0
+    } else if model.is_voice() {
+        1
+    } else {
+        2
+    };
+    (kind, model.from, model.to)
+}
+
+/// Всё, что уже скачано (или взято из общего каталога). Недокачанные свои
+/// каталоги тоже попадают в список, чтобы их можно было убрать.
+pub fn installed_models() -> Vec<InstalledModel> {
+    let own_root = models_dir();
+    let shared = shared_models_dirs();
+    let mut out = Vec::new();
+    for model in catalog::ALL_MODELS {
+        let own = own_root.join(model.id);
+        if own.is_dir() {
+            out.push(InstalledModel {
+                model,
+                owned: true,
+                complete: model.is_complete_in(&own),
+                bytes: path_size(&own),
+            });
+            continue;
+        }
+        if let Some(found) = model.locate(&shared) {
+            out.push(InstalledModel {
+                model,
+                bytes: files_size(&found.files),
+                owned: false,
+                complete: true,
+            });
+        }
+    }
+    out.sort_by(|a, b| installed_rank(a.model).cmp(&installed_rank(b.model)));
+    out
+}
+
+/// Удалить **свой** каталог модели. Общие модели `harbour-opencode` не
+/// трогаем ни при каких обстоятельствах: если своего каталога нет — ошибка.
+pub fn delete_owned_model(id: &str) -> Result<(), String> {
+    let model = catalog::by_id(id).ok_or_else(|| format!("неизвестный набор: {id}"))?;
+    remove_model_dir(&models_dir(), model.id)
+}
+
+/// Удалить `<root>/<id>`, не выходя за пределы `root`.
+fn remove_model_dir(root: &Path, id: &str) -> Result<(), String> {
+    if id.is_empty() || id.contains('/') || id.contains('\\') || id == "." || id == ".." {
+        return Err(format!("недопустимое имя набора: {id}"));
+    }
+    let dir = root.join(id);
+    if dir.parent() != Some(root) {
+        return Err(format!("недопустимый путь набора: {}", dir.display()));
+    }
+    let meta = match std::fs::symlink_metadata(&dir) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!("набор уже удалён: {id}"));
+        }
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    };
+    let result = if meta.is_dir() {
+        std::fs::remove_dir_all(&dir)
+    } else {
+        // Свои модели — каталоги. Если на месте каталога оказалась ссылка или
+        // файл, удаляем только сам объект, но не то, куда он указывает.
+        std::fs::remove_file(&dir)
+    };
+    result.map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+/// Размер каталога на диске (ссылки не разыменовываем).
+fn path_size(path: &Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.file_type().is_symlink() {
+        return 0;
+    }
+    if meta.is_file() {
+        return meta.len();
+    }
+    if !meta.is_dir() {
+        return 0;
+    }
+    std::fs::read_dir(path)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| path_size(&entry.path()))
+                .sum()
+        })
+        .unwrap_or(0)
+}
+
+/// Размер конкретных файлов (для общих наборов, где каталог может содержать
+/// и чужие файлы).
+fn files_size(files: &[PathBuf]) -> u64 {
+    files
+        .iter()
+        .filter_map(|path| std::fs::symlink_metadata(path).ok())
+        .filter(|meta| meta.is_file())
+        .map(|meta| meta.len())
+        .sum()
+}
+
 /// Готовый каталог модели: свой, если модель полная, иначе общий
 /// (`harbour-opencode`), иначе `None`.
 pub fn find_model(id: &str) -> Option<PathBuf> {
@@ -279,8 +418,8 @@ impl Settings {
 
     /// Голос piper: (каталог с бинарём, `.onnx`, `.onnx.json`).
     pub fn tts_paths(&self, lang: &str) -> Result<(PathBuf, PathBuf, PathBuf), String> {
-        let voice = catalog::voice_for(lang)
-            .ok_or_else(|| format!("нет голоса для языка {lang}"))?;
+        let voice =
+            catalog::voice_for(lang).ok_or_else(|| format!("нет голоса для языка {lang}"))?;
         if let Some(found) = locate_model(voice.id) {
             if let [onnx, json, ..] = found.files.as_slice() {
                 return Ok((self.piper_home(), onnx.clone(), json.clone()));
@@ -331,4 +470,67 @@ impl Settings {
 /// Создать каталог, если его нет (для кэша озвучки).
 pub fn ensure_dir(path: impl AsRef<Path>) -> std::io::Result<()> {
     std::fs::create_dir_all(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ht-settings-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn remove_model_dir_deletes_only_the_requested_child() {
+        let root = temp_root("delete");
+        let model = root.join("whisper-small");
+        std::fs::create_dir_all(model.join("nested")).unwrap();
+        std::fs::write(model.join("nested/model.bin"), b"data").unwrap();
+        let keep = root.join("keep");
+        std::fs::create_dir_all(&keep).unwrap();
+        std::fs::write(keep.join("file"), b"keep").unwrap();
+
+        assert_eq!(path_size(&model), 4);
+        remove_model_dir(&root, "whisper-small").unwrap();
+        assert!(!model.exists());
+        assert!(keep.join("file").is_file());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn installed_kind_recognizes_real_piper_voice_ids() {
+        let item = |model| InstalledModel {
+            model,
+            owned: true,
+            complete: true,
+            bytes: 1,
+        };
+        assert_eq!(item(&catalog::WHISPER_SMALL).kind(), "speech");
+        assert_eq!(item(&catalog::PIPER_RU_IRINA).kind(), "voice");
+        assert_eq!(item(&catalog::OPUS_MT_RU_EN).kind(), "translation");
+    }
+
+    #[test]
+    fn remove_model_dir_rejects_paths_outside_the_models_root() {
+        let root = temp_root("traversal");
+        let outside = root
+            .parent()
+            .unwrap()
+            .join(format!("ht-settings-outside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("file"), b"keep").unwrap();
+
+        for id in ["", "..", ".", "../outside", "a/b", "a\\b"] {
+            assert!(remove_model_dir(&root, id).is_err(), "id: {id}");
+        }
+        assert!(outside.join("file").is_file());
+
+        let _ = std::fs::remove_dir_all(&outside);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

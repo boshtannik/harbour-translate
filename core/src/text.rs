@@ -360,7 +360,9 @@ fn adjacent_str<'a>(a: &str, b: &str) -> Option<&'a str> {
     let b_start = b.as_ptr() as usize;
     if b_start == a_start + a.len() {
         // Safety: both slices come from the same original &str and are adjacent.
-        Some(unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(a.as_ptr(), a.len() + b.len())) })
+        Some(unsafe {
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(a.as_ptr(), a.len() + b.len()))
+        })
     } else {
         None
     }
@@ -429,15 +431,15 @@ mod tests {
         let chunks = split_for_translation(input);
         assert_eq!(
             texts(&chunks),
-            vec!["First paragraph.", "Second paragraph.", "With two sentences."]
+            vec![
+                "First paragraph.",
+                "Second paragraph.",
+                "With two sentences."
+            ]
         );
         let joined = join_translated(
             &chunks,
-            &[
-                "P1".to_string(),
-                "P2".to_string(),
-                "P3".to_string(),
-            ],
+            &["P1".to_string(), "P2".to_string(), "P3".to_string()],
         );
         assert_eq!(joined, "P1\n\nP2 P3");
     }
@@ -461,7 +463,13 @@ mod tests {
         // "z.B." - tricky; we at least should not lose text.
         let input = "Das ist z.B. gut. Wirklich?";
         let chunks = split_for_translation(input);
-        let joined = join_translated(&chunks, &texts(&chunks).iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let joined = join_translated(
+            &chunks,
+            &texts(&chunks)
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>(),
+        );
         assert_eq!(joined, input);
     }
 
@@ -531,10 +539,7 @@ mod tests {
     #[test]
     fn join_keeps_original_when_translation_is_missing_or_empty() {
         let chunks = split_for_translation("One. Two?");
-        assert_eq!(
-            join_translated(&chunks, &["Eins.".into()]),
-            "Eins. Two?"
-        );
+        assert_eq!(join_translated(&chunks, &["Eins.".into()]), "Eins. Two?");
         assert_eq!(
             join_translated(&chunks, &["Eins.".into(), String::new()]),
             "Eins. Two?"

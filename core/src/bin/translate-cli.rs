@@ -15,7 +15,9 @@ use translator_core::engine::Mt;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let dir = args.next().ok_or("usage: translate-cli <model-dir> <text…>")?;
+    let dir = args
+        .next()
+        .ok_or("usage: translate-cli <model-dir> <text…>")?;
     let text = args.collect::<Vec<_>>().join(" ");
     if text.trim().is_empty() {
         return Err("usage: translate-cli <model-dir> <text…>".into());

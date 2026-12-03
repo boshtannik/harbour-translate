@@ -1,7 +1,7 @@
 Name:       harbour-translate
 Summary:    Offline voice translator (selectable language pair)
 Version:    1.0.1
-Release:    1
+Release:    13
 Group:      Qt/Qt
 License:    MIT
 URL:        https://github.com/boshtannik/harbour-translate
@@ -46,6 +46,8 @@ network, no accounts: all processing runs on the device.
 %build
 MODE="${MBUILD_MODE:-debug}"
 echo "harbour-translate: MBUILD_MODE=$MODE"
+# Версия в Settings — вместе с RPM Release (например, 1.0.1-4).
+export HT_BUILD_VERSION="%{version}-%{release}"
 export QMAKE=/usr/lib64/qt5/bin/qmake
 export SB2_RUST_TARGET_TRIPLE=aarch64-unknown-linux-gnu
 export CC_aarch64_unknown_linux_gnu=aarch64-meego-linux-gnu-gcc
@@ -129,3 +131,17 @@ fi
 %{_datadir}/icons/hicolor/108x108/apps/%{name}.png
 %{_datadir}/icons/hicolor/128x128/apps/%{name}.png
 %{_datadir}/icons/hicolor/172x172/apps/%{name}.png
+
+# - SCRIPTLETS -----------------------------------------------------------------
+# $1 == 0 means the package is being erased, not upgraded. Remove everything the
+# app downloaded for the user: own models, cache (recordings, speech, log) and
+# settings/history. shared ~/.local/share/harbour-opencode is never touched.
+%postun
+if [ "$1" = "0" ]; then
+  for home in /home/*; do
+    [ -d "$home" ] || continue
+    rm -rf -- "$home/.local/share/harbour-translate"
+    rm -rf -- "$home/.cache/harbour-translate"
+    rm -rf -- "$home/.config/harbour-translate"
+  done
+fi

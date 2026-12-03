@@ -84,7 +84,8 @@ impl Recorder {
         if let Some(dir) = out.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        let mut file = std::fs::File::create(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+        let mut file =
+            std::fs::File::create(&out).map_err(|e| format!("{}: {e}", out.display()))?;
         file.write_all(&wav_header(pcm.len() as u32))
             .and_then(|()| file.write_all(&pcm))
             .map_err(|e| e.to_string())?;

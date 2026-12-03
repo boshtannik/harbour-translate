@@ -23,6 +23,11 @@ PullDownMenu {
     }
 
     MenuItem {
+        text: qsTr("Settings")
+        onClicked: app.openSettings()
+    }
+
+    MenuItem {
         visible: showNewChat
         text: qsTr("New chat")
         onClicked: app.openNewChat()

@@ -148,7 +148,13 @@ pub fn is_no_speech(text: &str) -> bool {
     if t.is_empty() {
         return true;
     }
-    const BARE: &[&str] = &["no speech", "nospeech", "no audio", "[blank_audio]", "(blank_audio)"];
+    const BARE: &[&str] = &[
+        "no speech",
+        "nospeech",
+        "no audio",
+        "[blank_audio]",
+        "(blank_audio)",
+    ];
     if BARE.iter().any(|b| t.eq_ignore_ascii_case(b)) {
         return true;
     }

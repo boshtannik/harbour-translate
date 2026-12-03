@@ -236,6 +236,17 @@ impl ChatHistory {
         }
     }
 
+    /// Удалить все диалоги и оставить один пустой активный с текущей парой.
+    ///
+    /// Счётчик id сообщений не сбрасываем: фоновый перевод старой фразы может
+    /// завершиться уже после очистки и не должен попасть в новое сообщение.
+    pub fn clear_all(&mut self, lang_a: &str, lang_b: &str) {
+        let created = now();
+        let id = session_id(created, 0);
+        self.sessions = vec![ChatSession::new(id.clone(), created, lang_a, lang_b)];
+        self.active_id = id;
+    }
+
     /// Загрузить `chats.json`; битый/отсутствующий файл — новая история.
     ///
     /// Пара языков нужна только для нового файла; в старых сессиях языки
@@ -247,11 +258,7 @@ impl ChatHistory {
                     if history.sessions.is_empty() {
                         return Self::new(now(), lang_a, lang_b);
                     }
-                    if !history
-                        .sessions
-                        .iter()
-                        .any(|s| s.id == history.active_id)
-                    {
+                    if !history.sessions.iter().any(|s| s.id == history.active_id) {
                         history.active_id = history.sessions.last().unwrap().id.clone();
                     }
                     history
@@ -438,12 +445,11 @@ mod tests {
 
         let mut history = ChatHistory::new(1000, "de", "es");
         let id = history.next_message_id();
-        history.active_mut().unwrap().messages.push(ChatMessage::new(
-            id,
-            "de",
-            "es",
-            1001,
-        ));
+        history
+            .active_mut()
+            .unwrap()
+            .messages
+            .push(ChatMessage::new(id, "de", "es", 1001));
         history.save(&file).unwrap();
 
         let loaded = ChatHistory::load(&file, "de", "es");
@@ -479,6 +485,33 @@ mod tests {
         assert_eq!(history.languages(), ("ru".into(), "en".into()));
 
         assert!(!history.delete_session("missing", "ru", "en"));
+    }
+
+    #[test]
+    fn clearing_history_keeps_one_empty_chat_with_the_selected_pair() {
+        let mut history = ChatHistory::new(1000, "ru", "en");
+        let id = history.next_message_id();
+        history
+            .active_mut()
+            .unwrap()
+            .messages
+            .push(ChatMessage::new(id, "ru", "en", 1001));
+        history.start_session("de", "fr");
+
+        history.clear_all("es", "nl");
+
+        assert_eq!(history.sessions.len(), 1);
+        let active = history.active().unwrap();
+        assert!(active.messages.is_empty());
+        assert_eq!(
+            (active.lang_a.as_str(), active.lang_b.as_str()),
+            ("es", "nl")
+        );
+        assert_eq!(history.languages(), ("es".into(), "nl".into()));
+        assert_eq!(history.summaries().len(), 1);
+        // Счётчик не сбрасывается: старый фоновый перевод не должен получить
+        // id нового сообщения.
+        assert_eq!(history.next_message_id(), 2);
     }
 
     #[test]

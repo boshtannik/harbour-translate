@@ -76,6 +76,10 @@ ApplicationWindow {
         pageStack.push(Qt.resolvedUrl("pages/LanguagePage.qml"))
     }
 
+    function openSettings() {
+        pageStack.push(Qt.resolvedUrl("pages/SettingsPage.qml"))
+    }
+
     // Создание чата всегда начинается с выбора языков. Из History после
     // сохранения возвращаемся в чат, а не обратно в список.
     function openNewChat(fromHistory) {

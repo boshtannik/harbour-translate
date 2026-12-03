@@ -13,6 +13,10 @@ Page {
     property bool copied: false
     // Пока заполняем списки, не запускаем авто-замену пары.
     property bool loading: true
+    // Сколько надо скачать для текущей пары. Отдельное свойство нужно, чтобы
+    // блок «Продолжить» появлялся и после удаления наборов, когда страница уже
+    // открыта: обычная функция не обновляет QML-биндинги.
+    property string missingText: ""
     property string fromCode: codeAt(fromIndex)
     property string toCode: codeAt(toIndex)
 
@@ -84,6 +88,11 @@ Page {
         applyIndices()
         // Silica может создавать пункты ComboBox лениво — повторяем на тике.
         indexTimer.start()
+        page.refreshMissing()
+    }
+
+    function refreshMissing() {
+        page.missingText = (typeof bridge !== "undefined") ? bridge.missing_size() : ""
     }
 
     Timer {
@@ -132,15 +141,16 @@ Page {
         bridge.translate_text(input.text, fromCode, toCode)
     }
 
-    function missing() {
-        return (typeof bridge !== "undefined") ? bridge.missing_size() : ""
-    }
-
     Component.onCompleted: page.reload()
 
     Connections {
         target: (typeof bridge !== "undefined") ? bridge : null
         onLanguages_changed: page.reload()
+        // Удаление набора в Settings и завершение загрузки меняют размер
+        // недостающего — обновляем кнопку «Продолжить» сразу.
+        onNeeds_setup_changed: page.refreshMissing()
+        onDl_busy_changed: page.refreshMissing()
+        onError_changed: page.refreshMissing()
     }
 
     SilicaFlickable {
@@ -156,6 +166,10 @@ Page {
                 text: qsTr("History")
                 onClicked: app.openHistory()
             }
+            MenuItem {
+                text: qsTr("Settings")
+                onClicked: app.openSettings()
+            }
         }
 
         Column {
@@ -166,10 +180,21 @@ Page {
             PageHeader { title: qsTr("Text translation") }
 
             // Подготовка — только языки и прогресс, без слова «модель».
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                wrapMode: Text.Wrap
+                color: Theme.highlightColor
+                visible: (typeof bridge !== "undefined") && bridge.dl_busy
+                text: qsTr("Getting ready…") + (
+                          (typeof bridge !== "undefined" && bridge.dl_label !== "")
+                          ? " " + bridge.dl_label : "")
+            }
+
             Column {
                 width: parent.width
                 spacing: Theme.paddingSmall
-                visible: page.missing() !== ""
+                visible: page.missingText !== ""
                          && (typeof bridge === "undefined" || !bridge.dl_busy)
 
                 Label {
@@ -177,7 +202,7 @@ Page {
                     width: parent.width - 2 * Theme.horizontalPageMargin
                     wrapMode: Text.Wrap
                     color: Theme.highlightColor
-                    text: qsTr("Preparing %1").arg(page.missing())
+                    text: qsTr("Preparing %1").arg(page.missingText)
                 }
 
                 Button {

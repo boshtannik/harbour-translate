@@ -30,13 +30,34 @@ pub struct Language {
 /// язык — значит положить в каталог голос и модель(и) перевода; UI подхватит
 /// его автоматически из [`supported_languages`].
 pub const SUPPORTED_LANGUAGES: &[Language] = &[
-    Language { code: "ru", name: "Русский" },
-    Language { code: "en", name: "English" },
-    Language { code: "fr", name: "Français" },
-    Language { code: "de", name: "Deutsch" },
-    Language { code: "es", name: "Español" },
-    Language { code: "nl", name: "Nederlands" },
-    Language { code: "el", name: "Ελληνικά" },
+    Language {
+        code: "ru",
+        name: "Русский",
+    },
+    Language {
+        code: "en",
+        name: "English",
+    },
+    Language {
+        code: "fr",
+        name: "Français",
+    },
+    Language {
+        code: "de",
+        name: "Deutsch",
+    },
+    Language {
+        code: "es",
+        name: "Español",
+    },
+    Language {
+        code: "nl",
+        name: "Nederlands",
+    },
+    Language {
+        code: "el",
+        name: "Ελληνικά",
+    },
 ];
 
 /// Все поддерживаемые языки.
@@ -59,8 +80,7 @@ pub fn is_supported_language(code: &str) -> bool {
         return false;
     }
     code == PIVOT_LANG
-        || (direct_model(code, PIVOT_LANG).is_some()
-            && direct_model(PIVOT_LANG, code).is_some())
+        || (direct_model(code, PIVOT_LANG).is_some() && direct_model(PIVOT_LANG, code).is_some())
 }
 
 /// Пара пригодна для чата: языки различны и перевод работает в обе стороны.
@@ -124,6 +144,15 @@ impl ModelFile {
     /// Суммарный размер модели в мегабайтах (для UI «скачать 297 МБ»).
     pub fn size_mb(&self) -> u64 {
         (self.bytes() / 1_000_000).max(1)
+    }
+
+    /// Это голос для озвучки, а не модель перевода/распознавания.
+    ///
+    /// У piper-голоса совпадают языки источника и цели (`ru_RU-irina`),
+    /// поэтому нельзя проверять только префикс `piper-`: реальные id голосов
+    /// выглядят как `ru_RU-irina-medium`.
+    pub fn is_voice(&self) -> bool {
+        !self.from.is_empty() && self.from == self.to
     }
 
     /// Главный файл: по нему проверяем, что модель скачана.
@@ -213,27 +242,47 @@ macro_rules! opus_tiny {
             license: concat!("CC-BY-4.0 (Helsinki-NLP/", $slug, ")"),
             files: &[
                 RemoteFile {
-                    url: concat!("https://huggingface.co/Helsinki-NLP/", $slug, "/resolve/main/model.safetensors"),
+                    url: concat!(
+                        "https://huggingface.co/Helsinki-NLP/",
+                        $slug,
+                        "/resolve/main/model.safetensors"
+                    ),
                     filename: "model.safetensors",
                     bytes: 50_743_442,
                 },
                 RemoteFile {
-                    url: concat!("https://huggingface.co/Helsinki-NLP/", $slug, "/resolve/main/config.json"),
+                    url: concat!(
+                        "https://huggingface.co/Helsinki-NLP/",
+                        $slug,
+                        "/resolve/main/config.json"
+                    ),
                     filename: "config.json",
                     bytes: $config,
                 },
                 RemoteFile {
-                    url: concat!("https://huggingface.co/Helsinki-NLP/", $slug, "/resolve/main/source.spm"),
+                    url: concat!(
+                        "https://huggingface.co/Helsinki-NLP/",
+                        $slug,
+                        "/resolve/main/source.spm"
+                    ),
                     filename: "source.spm",
                     bytes: $source,
                 },
                 RemoteFile {
-                    url: concat!("https://huggingface.co/Helsinki-NLP/", $slug, "/resolve/main/target.spm"),
+                    url: concat!(
+                        "https://huggingface.co/Helsinki-NLP/",
+                        $slug,
+                        "/resolve/main/target.spm"
+                    ),
                     filename: "target.spm",
                     bytes: $target,
                 },
                 RemoteFile {
-                    url: concat!("https://huggingface.co/Helsinki-NLP/", $slug, "/resolve/main/vocab.json"),
+                    url: concat!(
+                        "https://huggingface.co/Helsinki-NLP/",
+                        $slug,
+                        "/resolve/main/vocab.json"
+                    ),
                     filename: "vocab.json",
                     bytes: $vocab,
                 },
@@ -326,12 +375,22 @@ macro_rules! piper_voice {
             license: $license,
             files: &[
                 RemoteFile {
-                    url: concat!("https://huggingface.co/rhasspy/piper-voices/resolve/main/", $path, "/", $onnx),
+                    url: concat!(
+                        "https://huggingface.co/rhasspy/piper-voices/resolve/main/",
+                        $path,
+                        "/",
+                        $onnx
+                    ),
                     filename: $onnx,
                     bytes: $onnx_bytes,
                 },
                 RemoteFile {
-                    url: concat!("https://huggingface.co/rhasspy/piper-voices/resolve/main/", $path, "/", $json),
+                    url: concat!(
+                        "https://huggingface.co/rhasspy/piper-voices/resolve/main/",
+                        $path,
+                        "/",
+                        $json
+                    ),
                     filename: $json,
                     bytes: $json_bytes,
                 },
@@ -446,48 +505,136 @@ piper_voice!(
 // иначе `translation_route` собирает цепочку через английский.
 
 opus_tiny!(
-    OPUS_MT_TINY_EN_FR, "opus-mt-tiny-en-fr", "OPUS-MT tiny en → fr", "en", "fr",
-    "opus-mt_tiny_eng-fra", 963, 817_703, 817_703, 792_468
+    OPUS_MT_TINY_EN_FR,
+    "opus-mt-tiny-en-fr",
+    "OPUS-MT tiny en → fr",
+    "en",
+    "fr",
+    "opus-mt_tiny_eng-fra",
+    963,
+    817_703,
+    817_703,
+    792_468
 );
 opus_tiny!(
-    OPUS_MT_TINY_FR_EN, "opus-mt-tiny-fr-en", "OPUS-MT tiny fr → en", "fr", "en",
-    "opus-mt_tiny_fra-eng", 957, 817_787, 817_787, 792_743
+    OPUS_MT_TINY_FR_EN,
+    "opus-mt-tiny-fr-en",
+    "OPUS-MT tiny fr → en",
+    "fr",
+    "en",
+    "opus-mt_tiny_fra-eng",
+    957,
+    817_787,
+    817_787,
+    792_743
 );
 opus_tiny!(
-    OPUS_MT_TINY_EN_RU, "opus-mt-tiny-en-ru", "OPUS-MT tiny en → ru", "en", "ru",
-    "opus-mt_tiny_eng-rus", 957, 956_510, 956_510, 1_457_584
+    OPUS_MT_TINY_EN_RU,
+    "opus-mt-tiny-en-ru",
+    "OPUS-MT tiny en → ru",
+    "en",
+    "ru",
+    "opus-mt_tiny_eng-rus",
+    957,
+    956_510,
+    956_510,
+    1_457_584
 );
 opus_tiny!(
-    OPUS_MT_TINY_DE_EN, "opus-mt-tiny-de-en", "OPUS-MT tiny de → en", "de", "en",
-    "opus-mt_tiny_deu-eng", 957, 813_654, 813_654, 774_615
+    OPUS_MT_TINY_DE_EN,
+    "opus-mt-tiny-de-en",
+    "OPUS-MT tiny de → en",
+    "de",
+    "en",
+    "opus-mt_tiny_deu-eng",
+    957,
+    813_654,
+    813_654,
+    774_615
 );
 opus_tiny!(
-    OPUS_MT_TINY_EN_DE, "opus-mt-tiny-en-de", "OPUS-MT tiny en → de", "en", "de",
-    "opus-mt_tiny_eng-deu", 957, 813_372, 813_372, 774_215
+    OPUS_MT_TINY_EN_DE,
+    "opus-mt-tiny-en-de",
+    "OPUS-MT tiny en → de",
+    "en",
+    "de",
+    "opus-mt_tiny_eng-deu",
+    957,
+    813_372,
+    813_372,
+    774_215
 );
 opus_tiny!(
-    OPUS_MT_TINY_ES_EN, "opus-mt-tiny-es-en", "OPUS-MT tiny es → en", "es", "en",
-    "opus-mt_tiny_spa-eng", 957, 819_359, 819_359, 788_609
+    OPUS_MT_TINY_ES_EN,
+    "opus-mt-tiny-es-en",
+    "OPUS-MT tiny es → en",
+    "es",
+    "en",
+    "opus-mt_tiny_spa-eng",
+    957,
+    819_359,
+    819_359,
+    788_609
 );
 opus_tiny!(
-    OPUS_MT_TINY_EN_ES, "opus-mt-tiny-en-es", "OPUS-MT tiny en → es", "en", "es",
-    "opus-mt_tiny_eng-spa", 957, 819_637, 819_637, 788_996
+    OPUS_MT_TINY_EN_ES,
+    "opus-mt-tiny-en-es",
+    "OPUS-MT tiny en → es",
+    "en",
+    "es",
+    "opus-mt_tiny_eng-spa",
+    957,
+    819_637,
+    819_637,
+    788_996
 );
 opus_tiny!(
-    OPUS_MT_TINY_NL_EN, "opus-mt-tiny-nl-en", "OPUS-MT tiny nl → en", "nl", "en",
-    "opus-mt_tiny_nld-eng", 957, 810_940, 810_940, 765_325
+    OPUS_MT_TINY_NL_EN,
+    "opus-mt-tiny-nl-en",
+    "OPUS-MT tiny nl → en",
+    "nl",
+    "en",
+    "opus-mt_tiny_nld-eng",
+    957,
+    810_940,
+    810_940,
+    765_325
 );
 opus_tiny!(
-    OPUS_MT_TINY_EN_NL, "opus-mt-tiny-en-nl", "OPUS-MT tiny en → nl", "en", "nl",
-    "opus-mt_tiny_eng-nld", 957, 810_466, 810_466, 764_526
+    OPUS_MT_TINY_EN_NL,
+    "opus-mt-tiny-en-nl",
+    "OPUS-MT tiny en → nl",
+    "en",
+    "nl",
+    "opus-mt_tiny_eng-nld",
+    957,
+    810_466,
+    810_466,
+    764_526
 );
 opus_tiny!(
-    OPUS_MT_TINY_EL_EN, "opus-mt-tiny-el-en", "OPUS-MT tiny el → en", "el", "en",
-    "opus-mt_tiny_ell-eng", 957, 930_710, 930_710, 1_370_651
+    OPUS_MT_TINY_EL_EN,
+    "opus-mt-tiny-el-en",
+    "OPUS-MT tiny el → en",
+    "el",
+    "en",
+    "opus-mt_tiny_ell-eng",
+    957,
+    930_710,
+    930_710,
+    1_370_651
 );
 opus_tiny!(
-    OPUS_MT_TINY_EN_EL, "opus-mt-tiny-en-el", "OPUS-MT tiny en → el", "en", "el",
-    "opus-mt_tiny_eng-ell", 957, 931_038, 931_038, 1_371_577
+    OPUS_MT_TINY_EN_EL,
+    "opus-mt-tiny-en-el",
+    "OPUS-MT tiny en → el",
+    "en",
+    "el",
+    "opus-mt_tiny_eng-ell",
+    957,
+    931_038,
+    931_038,
+    1_371_577
 );
 
 /// Все модели каталога (для `by_id` и загрузки).
@@ -533,14 +680,7 @@ pub fn direct_model(from: &str, to: &str) -> Option<&'static ModelFile> {
 
 /// Голос для языка (для иконки динамика в любом чате пары).
 pub fn voice_for(lang: &str) -> Option<&'static ModelFile> {
-    ALL_MODELS
-        .iter()
-        .find(|m| m.id.starts_with("piper-") && m.from == lang)
-        .or_else(|| {
-            ALL_MODELS
-                .iter()
-                .find(|m| m.id.contains('-') && m.from == lang && m.to == lang && m.id != WHISPER_SMALL.id)
-        })
+    ALL_MODELS.iter().find(|m| m.is_voice() && m.from == lang)
 }
 
 /// Маршрут перевода `from → to`: одна прямая модель или два перехода через
@@ -597,10 +737,26 @@ mod tests {
 
     #[test]
     fn translate_uses_pivot_for_languages_without_a_direct_model() {
-        assert_eq!(translation_route("ru", "fr"), vec![("ru", "en"), ("en", "fr")]);
-        assert_eq!(translation_route("de", "es"), vec![("de", "en"), ("en", "es")]);
+        assert_eq!(
+            translation_route("ru", "fr"),
+            vec![("ru", "en"), ("en", "fr")]
+        );
+        assert_eq!(
+            translation_route("de", "es"),
+            vec![("de", "en"), ("en", "es")]
+        );
         assert_eq!(translation_route("en", "de"), vec![("en", "de")]);
         assert!(translation_route("de", "de").is_empty());
+    }
+
+    #[test]
+    fn real_piper_ids_are_voices() {
+        assert!(PIPER_RU_IRINA.is_voice());
+        assert!(PIPER_EN_LESSAC.is_voice());
+        assert!(!OPUS_MT_RU_EN.is_voice());
+        assert!(!WHISPER_SMALL.is_voice());
+        assert_eq!(voice_for("ru").map(|m| m.id), Some(PIPER_RU_IRINA.id));
+        assert_eq!(voice_for("en").map(|m| m.id), Some(PIPER_EN_LESSAC.id));
     }
 
     #[test]
@@ -667,7 +823,8 @@ mod tests {
 
     impl Tmp {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("ht-catalog-{name}-{}", std::process::id()));
+            let dir =
+                std::env::temp_dir().join(format!("ht-catalog-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).expect("temp dir");
             Tmp(dir)
@@ -704,7 +861,10 @@ mod tests {
 
         let found = WHISPER_SMALL.locate(&[own.clone(), shared]).expect("model");
         assert_eq!(found.dir, own.join("whisper-small"));
-        assert_eq!(found.main(), Some(own.join("whisper-small/ggml-small.bin").as_path()));
+        assert_eq!(
+            found.main(),
+            Some(own.join("whisper-small/ggml-small.bin").as_path())
+        );
     }
 
     #[test]

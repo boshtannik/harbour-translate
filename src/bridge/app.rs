@@ -19,6 +19,12 @@ const STATUS_RECORDING: &str = "recording";
 const STATUS_PROCESSING: &str = "processing";
 const STATUS_ERROR: &str = "error";
 
+/// Озвучка, которую надо повторить после автозагрузки голоса.
+enum PendingSpeech {
+    Message { id: u64, text: String, lang: String },
+    Text { text: String, lang: String },
+}
+
 /// Мост в QML.
 #[derive(QObject)]
 pub struct AppBridge {
@@ -39,6 +45,9 @@ pub struct AppBridge {
     /// Список языков: `[{"code":"ru","name":"Русский"}, …]`.
     languages: qt_property!(QString; CONST),
     languages_changed: qt_signal!(),
+
+    /// Версия сборки: `1.0.1-4` в RPM, версия Cargo — вне RPM.
+    version: qt_property!(QString; CONST),
 
     /// Сообщения активной сессии (JSON [`ChatMessage`]).
     messages: qt_property!(QString; NOTIFY messages_changed),
@@ -87,7 +96,7 @@ pub struct AppBridge {
     dl_busy: qt_property!(bool; NOTIFY dl_busy_changed),
     dl_busy_changed: qt_signal!(),
 
-    /// Прогресс подготовки: «42% (204/488 МБ)».
+    /// Общий прогресс подготовки: «2/4 · 42% (204/488 МБ)».
     dl_label: qt_property!(QString; NOTIFY dl_label_changed),
     dl_label_changed: qt_signal!(),
 
@@ -101,6 +110,8 @@ pub struct AppBridge {
     recording_lang: String,
     /// Счётчик запросов текстового перевода (для старых результатов).
     text_request_id: u64,
+    /// Озвучка, ожидающая догрузки голоса: после `ModelsReady` повторим её.
+    pending_speech: Option<PendingSpeech>,
     /// Фоновый поток (создаётся при первом использовании).
     worker: Option<Worker>,
     /// Канал событий от фонового потока.
@@ -129,7 +140,13 @@ pub struct AppBridge {
     /// Удалить несколько диалогов одной операцией (отложенное удаление из History).
     delete_sessions: qt_method!(fn(&mut self, ids: QString)),
     clear: qt_method!(fn(&mut self)),
+    /// Удалить всю историю, оставив один пустой диалог.
+    clear_history: qt_method!(fn(&mut self)),
     history_messages: qt_method!(fn(&self, id: QString) -> QString),
+    /// Скачанные наборы (JSON): что можно удалить и сколько места они занимают.
+    model_sets: qt_method!(fn(&self) -> QString),
+    /// Удалить свой набор моделей (общие наборы только читаются).
+    delete_model: qt_method!(fn(&mut self, id: QString)),
     missing_models: qt_method!(fn(&mut self) -> QString),
     missing_size: qt_method!(fn(&self) -> QString),
     download_models: qt_method!(fn(&mut self)),
@@ -155,6 +172,7 @@ impl Default for AppBridge {
             lang_b: QString::from(settings.lang_b.clone()),
             languages: QString::from(languages_json()),
             languages_changed: Default::default(),
+            version: QString::from(build_version()),
             messages: QString::default(),
             messages_changed: Default::default(),
             history: QString::default(),
@@ -186,6 +204,7 @@ impl Default for AppBridge {
             recorder: Recorder::default(),
             recording_lang: String::new(),
             text_request_id: 0,
+            pending_speech: None,
             worker: None,
             rx: None,
             ping: Default::default(),
@@ -203,7 +222,10 @@ impl Default for AppBridge {
             delete_session: Default::default(),
             delete_sessions: Default::default(),
             clear: Default::default(),
+            clear_history: Default::default(),
             history_messages: Default::default(),
+            model_sets: Default::default(),
+            delete_model: Default::default(),
             missing_models: Default::default(),
             missing_size: Default::default(),
             download_models: Default::default(),
@@ -364,21 +386,15 @@ impl AppBridge {
         if text.trim().is_empty() {
             return;
         }
-        if let Err(e) = self.ensure_worker() {
-            self.set_error(&e);
+        let pending = PendingSpeech::Message {
+            id: id_num,
+            text: text.clone(),
+            lang: lang.clone(),
+        };
+        if !self.ensure_speech_models(&lang, pending) {
             return;
         }
-        self.tts_busy = true;
-        self.tts_busy_changed();
-        self.speaking_id = QString::from(id.to_string());
-        self.speaking_id_changed();
-        if let Some(worker) = self.worker.as_ref() {
-            worker.send(Job::Speak {
-                id: id_num,
-                text,
-                lang,
-            });
-        }
+        self.start_speak_message(id_num, text, lang);
     }
 
     /// Перевести набранный текст. Результат приходит событием TextTranslated
@@ -431,25 +447,21 @@ impl AppBridge {
         if text.trim().is_empty() || !catalog::is_supported_language(&lang) {
             return;
         }
-        if let Err(e) = self.ensure_worker() {
-            self.set_error(&e);
+        let pending = PendingSpeech::Text {
+            text: text.clone(),
+            lang: lang.clone(),
+        };
+        if !self.ensure_speech_models(&lang, pending) {
             return;
         }
-        self.tts_busy = true;
-        self.tts_busy_changed();
-        if let Some(worker) = self.worker.as_ref() {
-            worker.send(Job::Speak {
-                id: 0,
-                text,
-                lang,
-            });
-        }
+        self.start_speak_text(text, lang);
     }
 
     /// Отменить запись/озвучку.
     fn cancel(&mut self) {
         self.recorder.cancel();
         self.recording_lang.clear();
+        self.pending_speech = None;
         self.tts_busy = false;
         self.tts_busy_changed();
         self.speaking_id = QString::default();
@@ -495,8 +507,7 @@ impl AppBridge {
     /// Пакетное удаление: History вызывает его один раз по истечении remorse.
     /// Так список пересобирается один раз, и чужие таймеры не сбрасываются.
     fn delete_sessions(&mut self, ids: QString) {
-        let ids: Vec<String> =
-            serde_json::from_str(&ids.to_string()).unwrap_or_default();
+        let ids: Vec<String> = serde_json::from_str(&ids.to_string()).unwrap_or_default();
         if ids.is_empty() {
             return;
         }
@@ -517,6 +528,51 @@ impl AppBridge {
     /// Старое имя метода — алиас на `new_chat`.
     fn clear(&mut self) {
         self.new_chat();
+    }
+
+    /// Очистить всю историю. В отличие от `new_chat`, удаляет и старые
+    /// диалоги; остаётся один пустой активный с текущей парой языков.
+    fn clear_history(&mut self) {
+        let lang_a = self.settings.lang_a.clone();
+        let lang_b = self.settings.lang_b.clone();
+        self.chat.clear_all(&lang_a, &lang_b);
+        let _ = self.chat.save(&settings::history_file());
+        self.set_error("");
+        self.publish();
+        log::info!("bridge: история очищена");
+    }
+
+    /// Скачанные наборы: тип, языки, размер и признак «наш/общий».
+    fn model_sets(&self) -> QString {
+        QString::from(model_sets_json())
+    }
+
+    /// Удалить свой набор моделей. Общий каталог `harbour-opencode` не
+    /// трогаем: `settings::delete_owned_model` умеет работать только со своим.
+    fn delete_model(&mut self, id: QString) {
+        let id = id.to_string();
+        match settings::delete_owned_model(&id) {
+            Ok(()) => {
+                log::info!("bridge: удалён набор моделей {id}");
+                // Движки могли держать файлы удалённого набора: в следующий
+                // раз worker загрузит их заново (или покажет «нужна подготовка»).
+                self.reset_worker();
+                self.tts_busy = false;
+                self.tts_busy_changed();
+                self.speaking_id = QString::default();
+                self.speaking_id_changed();
+                self.text_busy = false;
+                self.text_busy_changed();
+                self.set_error("");
+                self.set_status(STATUS_IDLE);
+                self.set_stage("idle");
+                let _ = self.missing_models();
+            }
+            Err(e) => {
+                log::warn!("bridge: не удалось удалить набор {id}: {e}");
+                self.set_error(&e);
+            }
+        }
     }
 
     /// Сообщения выбранной сессии из History (read-only).
@@ -562,11 +618,6 @@ impl AppBridge {
             let _ = self.missing_models();
             return;
         }
-        if let Err(e) = self.ensure_worker() {
-            self.set_error(&e);
-            self.set_status(STATUS_ERROR);
-            return;
-        }
         let models = self.settings.required_models();
         let pending = crate::models::pending(&models);
         if pending.is_empty() {
@@ -575,7 +626,7 @@ impl AppBridge {
                 "bridge: download_models: не хватает файлов пакета: {}",
                 missing.join(", ")
             );
-            self.set_error("Переустановите приложение: не хватает файлов из пакета");
+            self.set_error(&self.package_error());
             self.set_status(STATUS_ERROR);
             return;
         }
@@ -584,13 +635,7 @@ impl AppBridge {
             pending.len(),
             crate::models::pending_bytes(&pending) / 1_000_000
         );
-        if let Some(worker) = self.worker.as_ref() {
-            worker.send(Job::DownloadModels { models });
-        }
-        self.set_error("");
-        self.dl_busy = true;
-        self.dl_busy_changed();
-        self.set_dl_label("…");
+        let _ = self.start_download(models);
     }
 
     /// Забрать события фонового потока (зовётся таймером).
@@ -617,6 +662,110 @@ impl AppBridge {
     }
 
     // === Внутренние helpers ================================================
+
+    /// Озвучить сообщение без проверки файлов (файлы уже на месте).
+    fn start_speak_message(&mut self, id: u64, text: String, lang: String) {
+        if let Err(e) = self.ensure_worker() {
+            self.set_error(&e);
+            return;
+        }
+        // Новый запуск сбрасывает старую ошибку: иначе после успешной озвучки
+        // на экране остаётся «не удалось», и кажется, что ничего не изменилось.
+        self.set_error("");
+        self.set_status(STATUS_PROCESSING);
+        self.tts_busy = true;
+        self.tts_busy_changed();
+        self.speaking_id = QString::from(id.to_string());
+        self.speaking_id_changed();
+        if let Some(worker) = self.worker.as_ref() {
+            worker.send(Job::Speak { id, text, lang });
+        }
+    }
+
+    /// Озвучить текст результата без проверки файлов.
+    fn start_speak_text(&mut self, text: String, lang: String) {
+        if let Err(e) = self.ensure_worker() {
+            self.set_error(&e);
+            return;
+        }
+        self.set_error("");
+        self.set_status(STATUS_PROCESSING);
+        self.tts_busy = true;
+        self.tts_busy_changed();
+        if let Some(worker) = self.worker.as_ref() {
+            worker.send(Job::Speak { id: 0, text, lang });
+        }
+    }
+
+    /// Проверить файлы перед озвучкой. Если чего-то нет — скачать нужное для
+    /// текущей пары (и голос этого языка) и запомнить, что озвучить после
+    /// завершения. Возвращает `true`, когда можно запускать синтез сразу.
+    fn ensure_speech_models(&mut self, lang: &str, pending: PendingSpeech) -> bool {
+        let Some(voice) = catalog::voice_for(lang) else {
+            self.set_error(&format!("нет голоса для языка {lang}"));
+            return false;
+        };
+        if !self.engines_present() {
+            self.set_error(&self.package_error());
+            self.set_status(STATUS_ERROR);
+            return false;
+        }
+
+        // Worker собирает общий конвейер только когда на месте вся пара,
+        // поэтому докачиваем не только голос, но и остальные файлы пары.
+        // Если не хватает лишь голоса, список будет из одного набора.
+        let mut models = self.settings.required_models();
+        if !models.iter().any(|m| m.id == voice.id) {
+            models.push(voice);
+        }
+        if crate::models::pending(&models).is_empty() {
+            return true;
+        }
+
+        // Запоминаем действие до запуска загрузки: `ModelsReady` повторит его.
+        self.pending_speech = Some(pending);
+        if self.dl_busy {
+            return false;
+        }
+        if !self.start_download(models) {
+            self.pending_speech = None;
+        }
+        false
+    }
+
+    /// Запустить скачивание указанных моделей. Возвращает `false`, если
+    /// качать нечего или загрузка уже идёт.
+    fn start_download(&mut self, models: Vec<&'static catalog::ModelFile>) -> bool {
+        if self.dl_busy {
+            return false;
+        }
+        let pending = crate::models::pending(&models);
+        if pending.is_empty() {
+            let _ = self.missing_models();
+            return false;
+        }
+        // Если файлы удалили в обход Settings, needs_setup ещё выключен —
+        // обновляем его, чтобы баннер с прогрессом появился сразу.
+        let _ = self.missing_models();
+        if let Err(e) = self.ensure_worker() {
+            self.set_error(&e);
+            self.set_status(STATUS_ERROR);
+            return false;
+        }
+        log::info!(
+            "bridge: download → {} file(s), {} MB",
+            pending.len(),
+            crate::models::pending_bytes(&pending) / 1_000_000
+        );
+        if let Some(worker) = self.worker.as_ref() {
+            worker.send(Job::DownloadModels { models });
+        }
+        self.set_error("");
+        self.dl_busy = true;
+        self.dl_busy_changed();
+        self.set_dl_label("…");
+        true
+    }
 
     fn is_pair_lang(&self, lang: &str) -> bool {
         lang == self.settings.lang_a || lang == self.settings.lang_b
@@ -659,10 +808,14 @@ impl AppBridge {
                 self.speaking_id_changed();
                 self.tts_file = QString::from(path.display().to_string());
                 self.tts_file_changed();
+                // Успешная озвучка снимает старую ошибку и статус «error».
+                self.set_error("");
+                self.set_status(STATUS_IDLE);
                 self.set_stage("ready");
             }
             WorkerEvent::ModelProgress {
-                label: _label,
+                set_index,
+                set_count,
                 done,
                 total,
             } => {
@@ -671,12 +824,19 @@ impl AppBridge {
                 } else {
                     0
                 };
-                self.set_dl_label(&format!(
+                let progress = format!(
                     "{}% ({}/{} МБ)",
                     percent,
                     done / 1_000_000,
                     total / 1_000_000
-                ));
+                );
+                // При одном наборе счётчик не нужен.
+                let label = if set_count > 1 {
+                    format!("{set_index}/{set_count} · {progress}")
+                } else {
+                    progress
+                };
+                self.set_dl_label(&label);
                 self.set_status(STATUS_PROCESSING);
             }
             WorkerEvent::ModelsReady => {
@@ -687,6 +847,16 @@ impl AppBridge {
                 let _ = self.missing_models();
                 self.set_status(STATUS_IDLE);
                 self.set_stage("idle");
+                // Пользователь нажал динамик, не хватило голоса — озвучиваем
+                // то же самое сразу после автозагрузки.
+                if let Some(pending) = self.pending_speech.take() {
+                    match pending {
+                        PendingSpeech::Message { id, text, lang } => {
+                            self.start_speak_message(id, text, lang)
+                        }
+                        PendingSpeech::Text { text, lang } => self.start_speak_text(text, lang),
+                    }
+                }
             }
             WorkerEvent::TextFailed { id, error } => {
                 if id != self.text_request_id {
@@ -704,6 +874,7 @@ impl AppBridge {
             }
             WorkerEvent::Failed { id, error } => {
                 log::warn!("bridge: failed: {error}");
+                self.pending_speech = None;
                 let user_error = self.user_error(&error);
                 if let Some(id) = id {
                     if let Some(message) = self.chat.message_mut(id) {
@@ -758,6 +929,7 @@ impl AppBridge {
     fn reset_worker(&mut self) {
         self.worker = None;
         self.rx = None;
+        self.pending_speech = None;
         self.dl_busy = false;
         self.dl_busy_changed();
     }
@@ -796,15 +968,53 @@ impl AppBridge {
         }
     }
 
+    /// Файлы движков на месте? Если да, ошибку «нет файла» почти наверняка
+    /// дал динамический линкер или временная гонка с обновлением RPM — это
+    /// лечится повтором/перезапуском, а не переустановкой.
+    fn engines_present(&self) -> bool {
+        let piper = self.settings.piper_home();
+        self.settings.whisper_bin().is_file()
+            && piper.join("piper").is_file()
+            && piper.join("espeak-ng-data").is_dir()
+    }
+
+    /// Ошибка про файлы самого пакета (не модели). Переустановка — последний
+    /// шаг, только если движков действительно нет на диске.
+    fn package_error(&self) -> String {
+        if self.engines_present() {
+            "Не удалось запустить движок. Повторите попытку; если не поможет — перезапустите приложение."
+                .to_string()
+        } else {
+            "Не хватает файлов приложения. Перезапустите его; если не поможет — переустановите."
+                .to_string()
+        }
+    }
+
     /// Скрыть пути к файлам: показать понятную подсказку вместо «No such file».
     fn user_error(&mut self, error: &str) -> String {
+        // Библиотеку не нашёл загрузчик — файлы при этом могут лежать рядом
+        // с piper. После обновления RPM линкер иногда видит старый кэш;
+        // помогает повтор (он уже есть в движке) или перезапуск приложения.
+        let loader_error = error.contains("error while loading shared libraries")
+            || error.contains("cannot open shared object file");
+        if loader_error {
+            return "Не удалось запустить движок. Повторите действие; если не поможет — перезапустите приложение."
+                .to_string();
+        }
+
         let missing_file = error.contains("Нет такого файла")
             || error.contains("No such file")
-            || error.contains("os error 2");
+            || error.contains("os error 2")
+            || error.contains("not found");
         if missing_file {
+            let missing = self.settings.missing();
             let _ = self.missing_models();
-            "Не хватает файлов для перевода. Подключитесь к сети и нажмите «Продолжить»."
-                .to_string()
+            if missing.is_empty() {
+                // Это не модель, которую можно докачать, а файл из RPM.
+                self.package_error()
+            } else {
+                "Не хватает файлов для работы. Нажмите «Продолжить», чтобы скачать их.".to_string()
+            }
         } else {
             error.to_string()
         }
@@ -849,6 +1059,36 @@ impl AppBridge {
             self.dl_label_changed();
         }
     }
+}
+
+/// Версия, вшитая при сборке. RPM-сборка передаёт `HT_BUILD_VERSION`
+/// (`1.0.1-4`); при обычном `cargo build` остаётся версия из `Cargo.toml`.
+fn build_version() -> &'static str {
+    option_env!("HT_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
+/// JSON со скачанными наборами для страницы настроек.
+fn model_sets_json() -> String {
+    let items: Vec<serde_json::Value> = settings::installed_models()
+        .into_iter()
+        .map(|item| {
+            let model = item.model;
+            serde_json::json!({
+                "id": model.id,
+                "title": model.title,
+                "kind": item.kind(),
+                "from": model.from,
+                "to": model.to,
+                "from_name": catalog::language_name(model.from),
+                "to_name": catalog::language_name(model.to),
+                "size": item.bytes,
+                "owned": item.owned,
+                "shared": !item.owned,
+                "complete": item.complete,
+            })
+        })
+        .collect();
+    serde_json::to_string(&items).unwrap_or_else(|_| "[]".into())
 }
 
 /// JSON со списком языков для выпадающих списков QML.

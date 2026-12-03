@@ -82,7 +82,8 @@ impl<M: Mt, F: FnMut(&str, &str) -> Result<M>> MtRouter<M, F> {
 
     /// Доступ к загруженной модели пары (для диагностики).
     pub fn has_route(&self, from: &str, to: &str) -> bool {
-        self.models.contains_key(&(from.to_string(), to.to_string()))
+        self.models
+            .contains_key(&(from.to_string(), to.to_string()))
     }
 
     /// Модель для пары: взять загруженную или создать через `loader`.
@@ -92,7 +93,8 @@ impl<M: Mt, F: FnMut(&str, &str) -> Result<M>> MtRouter<M, F> {
             let model = (self.loader)(from, to)?;
             self.models.insert(key, model);
         }
-        Ok(self.models
+        Ok(self
+            .models
             .get_mut(&(from.to_string(), to.to_string()))
             .expect("model was just inserted"))
     }
@@ -122,12 +124,7 @@ impl<M: Mt, F: FnMut(&str, &str) -> Result<M> + Send> Mt for MtRouter<M, F> {
 /// Используется и в ядре, и в `AppMt` из GUI. Если модель вернула пустоту для
 /// отдельного куска, оставляем исходный кусок: лучше показать часть без
 /// перевода, чем упасть всей фразе с «empty translation».
-pub fn translate_chunked<M: Mt>(
-    mt: &mut M,
-    text: &str,
-    from: &str,
-    to: &str,
-) -> Result<String> {
+pub fn translate_chunked<M: Mt>(mt: &mut M, text: &str, from: &str, to: &str) -> Result<String> {
     let chunks = split_for_translation(text);
     let mut translated = Vec::new();
     for chunk in &chunks {
@@ -310,7 +307,11 @@ mod tests {
         let log = stages.clone();
         let mut pipe = Pipeline::new(
             FakeStt::hearing("Привет, как дела?"),
-            FakeMt::from_pairs(&[("Привет,", "Salut,"), ("как", "comment"), ("дела?", "ça va?")]),
+            FakeMt::from_pairs(&[
+                ("Привет,", "Salut,"),
+                ("как", "comment"),
+                ("дела?", "ça va?"),
+            ]),
             FakeTts::default(),
         );
         let phrase = pipe
@@ -399,10 +400,7 @@ mod tests {
 
     #[test]
     fn translate_text_keeps_paragraph_break() {
-        let mt = FakeMt::from_pairs(&[
-            ("One.", "Eins."),
-            ("Two?", "Zwei?"),
-        ]);
+        let mt = FakeMt::from_pairs(&[("One.", "Eins."), ("Two?", "Zwei?")]);
         let mut pipe = Pipeline::new(FakeStt::default(), mt, FakeTts::default());
         let out = pipe.translate_text("One.\n\nTwo?", "en", "de").unwrap();
         assert_eq!(out, "Eins.\n\nZwei?");
@@ -410,11 +408,7 @@ mod tests {
 
     #[test]
     fn empty_model_output_does_not_fail_whole_text() {
-        let mut pipe = Pipeline::new(
-            FakeStt::default(),
-            EmptyFor("Two?"),
-            FakeTts::default(),
-        );
+        let mut pipe = Pipeline::new(FakeStt::default(), EmptyFor("Two?"), FakeTts::default());
         let out = pipe.translate_text("One. Two?", "en", "de").unwrap();
         assert_eq!(out, "<One.> Two?");
     }
@@ -453,7 +447,9 @@ mod tests {
         let dirs: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
         let seen = dirs.clone();
         let mut router = MtRouter::new(move |from, to| {
-            seen.lock().unwrap().push((from.to_string(), to.to_string()));
+            seen.lock()
+                .unwrap()
+                .push((from.to_string(), to.to_string()));
             Ok(FakeMt::from_pairs(&[("привет", "hi"), ("hi", "salut")]))
         });
         let text = router.translate("привет", "ru", "fr").unwrap();

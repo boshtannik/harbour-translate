@@ -20,20 +20,32 @@ chain is an implementation detail and is never shown in the UI.
 ## Interface
 
 - **First launch:** choose the two languages, then let the app get ready (the
-  word "model" is never shown; only languages and download progress).
+  word "model" is never shown; only languages and download progress). Progress
+  is reported across all sets, for example `2/4 · 37% (48/130 МБ)`, so it never
+  jumps back to zero when the next set starts.
 - **Main screen:** two chats in one horizontal flickable (swipe to switch), a
   shared spinner while a phrase is being processed, and exactly two push-to-talk
-  buttons at the bottom, each labelled with its speaker's language.
+  buttons at the bottom, each labelled with its speaker's language. Instead of
+  page dots, a hint such as `← EN` shows which way to swipe and which language
+  will open.
 - **Speaker icon** on a message starts/stops playback of that message; playback
-  is off by default and nothing is spoken automatically.
-- **Pull-down menu:** `History`, `Text translation`, `New chat`, `Languages`.
-  Saved conversations keep the language pair they were started with; changing
-  languages starts a new session and never rewrites old messages.
+  is off by default and nothing is spoken automatically. If its voice set was
+  deleted, the app downloads just that voice and then plays the message.
+- **Pull-down menu:** `History`, `Text translation`, `New chat`, `Languages`,
+  `Settings`. Saved conversations keep the language pair they were started with;
+  changing languages starts a new session and never rewrites old messages.
 - **Text translation:** a separate page for typed text. It uses the same
   language pair and speaks the result on demand, but never writes into chat
   history.
 - **History:** long-press a conversation to rename it or delete it. Several
-  deletions share one undo countdown; the list is rebuilt only once.
+  deletions share one undo countdown; the list is rebuilt only once. The first
+  item in the pull-down menu is `Delete all`: it keeps an 8-second undo
+  countdown before wiping every conversation.
+- **Settings:** lists downloaded sets with their language, kind and size in
+  collapsible `Speech recognition`, `Voice` and `Translation` sections, and
+  deletes each own set separately (also with an undo countdown). Sets marked
+  `shared` belong to `harbour-opencode` and are read-only. The collapsible
+  `About` section at the bottom shows the build version.
 - **Language dialog:** a standard Sailfish `Dialog` — swipe forward to apply,
   back to cancel. Both pickers show the saved pair on open.
 
@@ -95,6 +107,11 @@ and are renamed after the size check. `$HT_MODELS`, `$HT_SHARED_MODELS` and
 Settings live in `~/.config/harbour-translate/settings.json` (language pair and
 thread count); conversations in `~/.config/harbour-translate/chats.json`; the
 recording and synthesised speech in `~/.cache/harbour-translate/`.
+
+Removing the RPM also removes the app's own models, cache, settings and history
+for every user under `/home`. The shared `harbour-opencode` model directory is
+never deleted, because it belongs to another application. Upgrades (`$1 != 0`)
+keep all user data.
 
 ## Notes
 
