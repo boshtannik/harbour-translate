@@ -1,7 +1,7 @@
 Name:       harbour-translate
 Summary:    Offline voice translator (selectable language pair)
-Version:    1.0.1
-Release:    13
+Version:    1.0.2
+Release:    1
 Group:      Qt/Qt
 License:    MIT
 URL:        https://github.com/boshtannik/harbour-translate
