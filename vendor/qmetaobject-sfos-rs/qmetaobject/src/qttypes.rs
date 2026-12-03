@@ -406,7 +406,7 @@ cpp_class!(
 impl QUrl {
     /// Returns a valid URL from a user supplied qstring if one can be deducted.
     /// In the case that is not possible, an invalid QUrl is returned.
-    /// 
+    ///
     /// Refer to the documentation for QUrl::fromUserInput.
     pub fn from_user_input(qstring: QString) -> QUrl {
         unsafe {
@@ -419,9 +419,11 @@ impl QUrl {
 
 impl From<QString> for QUrl {
     fn from(qstring: QString) -> QUrl {
-        unsafe { cpp!([qstring as "QString"] -> QUrl as "QUrl" {
-            return QUrl(qstring);
-        })}
+        unsafe {
+            cpp!([qstring as "QString"] -> QUrl as "QUrl" {
+                return QUrl(qstring);
+            })
+        }
     }
 }
 
@@ -444,9 +446,11 @@ impl QString {
 }
 impl From<QUrl> for QString {
     fn from(qurl: QUrl) -> QString {
-        unsafe { cpp!([qurl as "QUrl"] -> QString as "QString" {
-            return qurl.toString();
-        })}
+        unsafe {
+            cpp!([qurl as "QUrl"] -> QString as "QString" {
+                return qurl.toString();
+            })
+        }
     }
 }
 impl<'a> From<&'a str> for QString {
@@ -454,8 +458,10 @@ impl<'a> From<&'a str> for QString {
     fn from(s: &'a str) -> QString {
         let len = s.len();
         let ptr = s.as_ptr();
-        unsafe { cpp!([len as "size_t", ptr as "char*"] -> QString as "QString"
-        { return QString::fromUtf8(ptr, len); })}
+        unsafe {
+            cpp!([len as "size_t", ptr as "char*"] -> QString as "QString"
+        { return QString::fromUtf8(ptr, len); })
+        }
     }
 }
 impl From<String> for QString {
@@ -604,9 +610,11 @@ impl QVariantList {
         )
     }
     pub fn len(&self) -> usize {
-        unsafe {cpp!([self as "QVariantList*"] -> usize as "size_t"
-            { return self->size(); }
-        )}
+        unsafe {
+            cpp!([self as "QVariantList*"] -> usize as "size_t"
+                { return self->size(); }
+            )
+        }
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -617,17 +625,21 @@ impl Index<usize> for QVariantList {
     type Output = QVariant;
     fn index(&self, index: usize) -> &QVariant {
         assert!(index < self.len());
-        unsafe { &*cpp!([self as "QVariantList*", index as "size_t"] -> *const QVariant as "const QVariant*"
-            { return &self->at(index); }
-        )}
+        unsafe {
+            &*cpp!([self as "QVariantList*", index as "size_t"] -> *const QVariant as "const QVariant*"
+                { return &self->at(index); }
+            )
+        }
     }
 }
 impl IndexMut<usize> for QVariantList {
     fn index_mut(&mut self, index: usize) -> &mut QVariant {
         assert!(index < self.len());
-        unsafe { &mut *cpp!([self as "QVariantList*", index as "size_t"] -> *mut QVariant as "QVariant*"
-            { return &(*self)[index]; }
-        )}
+        unsafe {
+            &mut *cpp!([self as "QVariantList*", index as "size_t"] -> *mut QVariant as "QVariant*"
+                { return &(*self)[index]; }
+            )
+        }
     }
 }
 
@@ -765,7 +777,9 @@ impl QModelIndex {
         unsafe { cpp!([self as "const QModelIndex*"] -> i32 as "int" { return self->row(); }) }
     }
     pub fn is_valid(&self) -> bool {
-        unsafe { cpp!([self as "const QModelIndex*"] -> bool as "bool" { return self->isValid(); }) }
+        unsafe {
+            cpp!([self as "const QModelIndex*"] -> bool as "bool" { return self->isValid(); })
+        }
     }
 }
 

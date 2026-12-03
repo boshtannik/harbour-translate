@@ -260,7 +260,7 @@ impl<T: SimpleListItem> SimpleListModel<T> {
         (self as &mut dyn QAbstractListModel).end_reset_model();
     }
     /// Returns an iterator over the items in the model
-    pub fn iter(&self) -> impl Iterator<Item=&T> {
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
         self.values.iter()
     }
 }

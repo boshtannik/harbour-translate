@@ -62,9 +62,11 @@ fn simple_model_remove() {
     pub struct Foo {
         base: qt_base_class!(trait QObject),
         pub list: qt_property!(RefCell<SimpleListModel<X>>; CONST),
-        pub remove: qt_method!(fn remove(&mut self, index: usize) {
-            self.list.borrow_mut().remove(index);
-        }),
+        pub remove: qt_method!(
+            fn remove(&mut self, index: usize) {
+                self.list.borrow_mut().remove(index);
+            }
+        ),
     }
 
     #[derive(Debug, Clone, SimpleListItem, Default)]
@@ -119,12 +121,7 @@ fn simple_model_iter() {
         pub val: usize,
     }
 
-    let original_items: Vec<X> = vec![
-        X { val: 10 },
-        X { val: 11 },
-        X { val: 12 },
-        X { val: 13 },
-    ];
+    let original_items: Vec<X> = vec![X { val: 10 }, X { val: 11 }, X { val: 12 }, X { val: 13 }];
 
     let obj = Foo {
         list: RefCell::new(FromIterator::from_iter(original_items.iter())),

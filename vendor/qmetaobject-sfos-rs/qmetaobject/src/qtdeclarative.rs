@@ -454,7 +454,7 @@ pub trait QSingletonInit {
 /// Register the specified type as a singleton QML object.
 ///
 /// A new object will be default-constructed for each new instance of `QmlEngine`.
-/// After construction of the corresponding C++ object the `QSingletonInit::init()` function 
+/// After construction of the corresponding C++ object the `QSingletonInit::init()` function
 /// will be called.
 ///
 /// Refer to the Qt documentation for qmlRegisterSingletonType.

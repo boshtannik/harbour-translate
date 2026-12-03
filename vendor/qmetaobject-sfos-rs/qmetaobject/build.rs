@@ -17,10 +17,10 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 */
 extern crate cpp_build;
 use semver::Version;
-use std::process::Command;
-use std::path::Path;
 use std::io::prelude::*;
 use std::io::BufReader;
+use std::path::Path;
+use std::process::Command;
 
 fn qmake_query(var: &str) -> String {
     let qmake = std::env::var("QMAKE").unwrap_or("qmake".to_string());
@@ -32,7 +32,7 @@ fn qmake_query(var: &str) -> String {
             .expect("Failed to execute qmake. Make sure 'qmake' is in your path")
             .stdout,
     )
-        .expect("UTF-8 conversion failed")
+    .expect("UTF-8 conversion failed")
 }
 
 // qreal is a double, unless QT_COORD_TYPE says otherwise:
@@ -54,12 +54,13 @@ fn detect_qreal_size(qt_include_path: &str) {
             }
         }
     }
-
 }
 
 fn main() {
     let mer_sdk = std::env::var("MERSDK").ok();
-    let mer_target = std::env::var("MER_TARGET").ok().unwrap_or("SailfishOS-latest".into());
+    let mer_target = std::env::var("MER_TARGET")
+        .ok()
+        .unwrap_or("SailfishOS-latest".into());
 
     let mer = match mer_sdk {
         Some(a) => {
@@ -71,7 +72,7 @@ fn main() {
                 unsupported => panic!("Target {} is not supported for Mer", unsupported),
             };
             Some((a, mer_target, arch))
-        },
+        }
         _ => None,
     };
 
@@ -94,7 +95,7 @@ fn main() {
             config.include(&qt_include_path);
 
             detect_qreal_size(&qt_include_path);
-        },
+        }
         None => {
             let qt_include_path = qmake_query("QT_INSTALL_HEADERS");
             let qt_library_path = qmake_query("QT_INSTALL_LIBS");
@@ -118,7 +119,7 @@ fn main() {
                 macos_lib_search,
                 qt_library_path.trim()
             );
-        },
+        }
     }
 
     config.build("src/lib.rs");
