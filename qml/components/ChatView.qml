@@ -22,6 +22,9 @@ SilicaListView {
     signal scrollSynced(int index)
     property bool applyingExternal: false
     property int previousCount: 0
+    // Keep the newest phrase visible while new messages are appended or their
+    // text grows after translation arrives. Scrolling up disables following.
+    property bool followEnd: true
 
     model: messageList
     clip: true
@@ -33,9 +36,28 @@ SilicaListView {
         if (index < 0 || index >= count || applyingExternal)
             return
         applyingExternal = true
-        positionViewAtIndex(index, ListView.Beginning)
+        if (index >= count - 1) {
+            positionViewAtEnd()
+            contentY = Math.max(0, contentHeight - height)
+            followEnd = true
+        } else {
+            positionViewAtIndex(index, ListView.Beginning)
+            followEnd = false
+        }
         applyingExternal = false
         selfIndex = index
+    }
+
+    // A second pass after the delegate gets its real height (the processing
+    // bubble grows when the translated text arrives).
+    Timer {
+        id: endSettleTimer
+        interval: 80
+        repeat: false
+        onTriggered: {
+            if (view.followEnd && view.count > 0)
+                view.applyIndex(view.count - 1)
+        }
     }
 
     onExternalIndexChanged: {
@@ -47,26 +69,39 @@ SilicaListView {
         if (count === 0) {
             previousCount = 0
             selfIndex = -1
+            followEnd = true
             return
         }
-        // Новая фраза должна быть видна сразу; при простом обновлении текста
-        // сохраняем уже синхронизированную позицию.
         var grew = count > previousCount
         previousCount = count
-        var index = grew ? count - 1
-                         : (selfIndex >= 0 ? Math.min(selfIndex, count - 1) : count - 1)
-        applyIndex(index)
-        scrollSynced(index)
+        if (grew || followEnd) {
+            var index = count - 1
+            applyIndex(index)
+            scrollSynced(index)
+            endSettleTimer.restart()
+        } else {
+            var index = selfIndex >= 0 ? Math.min(selfIndex, count - 1) : count - 1
+            applyIndex(index)
+        }
     }
 
     onMovementEnded: {
         if (applyingExternal || count === 0)
             return
-        var index = indexAt(width / 2, contentY + height / 2)
-        if (index < 0)
-            index = 0
-        if (index >= count)
+        var bottom = Math.max(0, contentHeight - height)
+        var atEnd = contentY >= bottom - Theme.paddingMedium
+        var index
+        if (atEnd) {
+            followEnd = true
             index = count - 1
+        } else {
+            followEnd = false
+            index = indexAt(width / 2, contentY + height / 2)
+            if (index < 0)
+                index = 0
+            if (index >= count)
+                index = count - 1
+        }
         if (index !== selfIndex) {
             selfIndex = index
             scrollSynced(index)

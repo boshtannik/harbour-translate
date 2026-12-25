@@ -6,11 +6,14 @@ import "../components"
 Page {
     id: page
 
-    property var sessions: []
-    // Идентификаторы диалогов, ожидающих удаления. Один общий remorse на
-    // странице: таймер не живёт в делегате, поэтому пересборка списка не
-    // сбрасывает чужие отсчёты, а несколько удалений идут одной операцией.
+    property string query: ""
     property var pendingIds: []
+    property int totalCount: 0
+    property bool reloading: false
+
+    ListModel {
+        id: sessionsModel
+    }
 
     function commitDeletes() {
         var ids = page.pendingIds.slice()
@@ -37,7 +40,7 @@ Page {
     // «Удалить всё» стоит первым пунктом меню (до него труднее дотянуться) и
     // даёт 8 секунд на отмену: историю нельзя восстановить после очистки.
     function queueClearAll() {
-        if (page.sessions.length === 0 || clearRemorse.active || deleteRemorse.active)
+        if (page.totalCount === 0 || clearRemorse.active || deleteRemorse.active)
             return
         clearRemorse.execute(qsTr("Deleted all conversations"), undefined, 8000)
     }
@@ -52,22 +55,68 @@ Page {
         onTriggered: page.commitClearAll()
     }
 
-    function reload() {
-        if (typeof bridge === "undefined")
-            return []
+    function loadSessions(updateTotal) {
+        if (typeof bridge === "undefined") {
+            sessionsModel.clear()
+            return
+        }
+        if (updateTotal) {
+            try {
+                page.totalCount = JSON.parse(bridge.history).length
+            } catch (e) {
+                page.totalCount = 0
+            }
+        }
+        var items = []
         try {
-            return JSON.parse(bridge.history)
+            var json = page.query.trim().length > 0
+                    ? bridge.search_history(page.query)
+                    : bridge.history
+            items = JSON.parse(json)
         } catch (e) {
             console.log("HistoryPage: bad history JSON: " + e)
-            return []
+            items = []
         }
+        page.reloading = true
+        sessionsModel.clear()
+        for (var i = 0; i < items.length; i++) {
+            var item = items[i]
+            sessionsModel.append({
+                "sessionId": item.id,
+                "created_at": item.created_at,
+                "message_count": item.message_count,
+                "lang_a": item.lang_a,
+                "lang_b": item.lang_b,
+                "speaker_lang": item.speaker_lang,
+                "target_lang": item.target_lang,
+                "preview": item.preview,
+                "title": item.title || ""
+            })
+        }
+        page.reloading = false
     }
 
-    Component.onCompleted: page.sessions = reload()
+    function reload() {
+        return loadSessions(true)
+    }
+
+    Component.onCompleted: page.reload()
 
     Connections {
         target: (typeof bridge !== "undefined") ? bridge : null
-        onHistory_changed: page.sessions = reload()
+        onHistory_changed: page.reload()
+    }
+
+    // Keep the search field focused if the list model update steals focus
+    // (otherwise the keyboard closes after the first typed letter).
+    Timer {
+        id: focusKeeper
+        interval: 0
+        repeat: false
+        onTriggered: {
+            if (searchField.text.length > 0 && !searchField.focus)
+                searchField.forceActiveFocus()
+        }
     }
 
     // Пара `a ↔ b` не говорит, кто говорил. Показываем направление последней
@@ -91,19 +140,37 @@ Page {
     SilicaListView {
         id: list
         anchors.fill: parent
-        model: page.sessions
-        header: PageHeader { title: qsTr("History") }
+        model: sessionsModel
+
+        header: Column {
+            width: list.width
+
+            PageHeader { width: parent.width; title: qsTr("History") }
+
+            SearchField {
+                id: searchField
+                width: parent.width
+                placeholderText: qsTr("Search conversations")
+                onTextChanged: {
+                    if (page.query === text)
+                        return
+                    page.query = text
+                    page.loadSessions(false)
+                    focusKeeper.restart()
+                }
+            }
+        }
 
         PullDownMenu {
             // Самый первый пункт: очистка истории с отменой по таймеру.
             MenuItem {
                 text: qsTr("Delete all")
-                enabled: page.sessions.length > 0 && !deleteRemorse.active
+                enabled: page.totalCount > 0 && !deleteRemorse.active
                 onClicked: page.queueClearAll()
             }
             MenuItem {
-                text: qsTr("Languages")
-                onClicked: app.openLanguages()
+                text: qsTr("Text translation")
+                onClicked: app.openTextTranslate()
             }
             MenuItem {
                 text: qsTr("Settings")
@@ -119,14 +186,17 @@ Page {
             id: item
             width: list.width
 
+            property string sessionId: model.sessionId
+            property string sessionTitle: model.title || ""
+
             // Пока идёт отсчёт, строка спрятана, но остаётся в модели:
             // остальные делегаты и их меню не пересоздаются.
-            hidden: page.pendingIds.indexOf(modelData.id) >= 0
+            hidden: page.pendingIds.indexOf(sessionId) >= 0
             // Три строки не помещаются в itemSizeLarge: без этого они
             // заезжают на соседние элементы списка.
             contentHeight: infoColumn.height + 2 * Theme.paddingMedium
 
-            onClicked: app.openHistoryChat(modelData.id)
+            onClicked: app.openHistoryChat(sessionId)
 
             // Компонент, а не готовый ContextMenu: Silica создаёт меню только
             // на время показа и корректно снимает затемнение после закрытия.
@@ -134,11 +204,11 @@ Page {
                 ContextMenu {
                     MenuItem {
                         text: qsTr("Rename / note")
-                        onClicked: app.openRename(modelData.id, modelData.title || "")
+                        onClicked: app.openRename(item.sessionId, item.sessionTitle)
                     }
                     MenuItem {
                         text: qsTr("Delete")
-                        onClicked: page.queueDelete(modelData.id)
+                        onClicked: page.queueDelete(item.sessionId)
                     }
                 }
             }
@@ -159,8 +229,8 @@ Page {
                     width: parent.width
                     truncationMode: TruncationMode.Fade
                     color: item.highlighted ? Theme.highlightColor : Theme.primaryColor
-                    text: (modelData.title && modelData.title !== "")
-                          ? modelData.title : page.pairTitle(modelData)
+                    text: (model.title && model.title !== "")
+                          ? model.title : page.pairTitle(model)
                 }
 
                 Label {
@@ -168,25 +238,28 @@ Page {
                     truncationMode: TruncationMode.Fade
                     font.pixelSize: Theme.fontSizeSmall
                     color: item.highlighted ? Theme.secondaryHighlightColor : Theme.secondaryColor
-                    text: modelData.preview !== "" ? modelData.preview : qsTr("Empty conversation")
+                    text: model.preview !== "" ? model.preview : qsTr("Empty conversation")
                 }
 
                 Label {
                     width: parent.width
                     font.pixelSize: Theme.fontSizeExtraSmall
                     color: Theme.secondaryColor
-                    text: ((modelData.title && modelData.title !== "")
-                           ? page.pairTitle(modelData) + " · " : "")
-                          + page.when(modelData.created_at)
-                          + (modelData.message_count > 0 ? " · " + modelData.message_count : "")
+                    text: ((model.title && model.title !== "")
+                           ? page.pairTitle(model) + " · " : "")
+                          + page.when(model.created_at)
+                          + (model.message_count > 0 ? " · " + model.message_count : "")
                 }
             }
         }
 
         ViewPlaceholder {
-            enabled: page.sessions.length === 0
-            text: qsTr("No saved conversations")
-            hintText: qsTr("Hold a language button on the main screen to start one")
+            enabled: sessionsModel.count === 0
+            text: page.query.trim().length > 0 ? qsTr("Nothing found")
+                                               : qsTr("No saved conversations")
+            hintText: page.query.trim().length > 0
+                      ? qsTr("Try another search")
+                      : qsTr("Hold a language button on the main screen to start one")
         }
     }
 }

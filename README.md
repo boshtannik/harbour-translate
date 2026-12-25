@@ -19,33 +19,44 @@ chain is an implementation detail and is never shown in the UI.
 
 ## Interface
 
-- **First launch:** choose the two languages, then let the app get ready (the
-  word "model" is never shown; only languages and download progress). Progress
-  is reported across all sets, for example `2/4 · 37% (48/130 МБ)`, so it never
-  jumps back to zero when the next set starts.
-- **Main screen:** two chats in one horizontal flickable (swipe to switch), a
-  shared spinner while a phrase is being processed, and exactly two push-to-talk
-  buttons at the bottom, each labelled with its speaker's language. Instead of
-  page dots, a hint such as `← EN` shows which way to swipe and which language
-  will open.
+- **First launch and preparation:** choose the two languages, then the app shows
+  exactly which offline components are missing (speech recognition, voices,
+  translation), their total size, a progress bar and a clear **Download** button.
+  Downloads only fetch what the current mode needs: voice chat needs STT +
+  voices + translation, text translation only needs the MT models for the typed
+  direction, and the speaker icon downloads only that language's voice.
+- **Main screen:** two chats in one horizontal flickable, with clearly labelled
+  language tabs above them showing which chat is active; tap a tab or swipe to
+  switch. A shared spinner shows while a phrase is being processed, and two
+  push-to-talk buttons at the bottom are labelled with their speaker's language.
 - **Speaker icon** on a message starts/stops playback of that message; playback
   is off by default and nothing is spoken automatically. If its voice set was
   deleted, the app downloads just that voice and then plays the message.
-- **Pull-down menu:** `History`, `Text translation`, `New chat`, `Languages`,
-  `Settings`. Saved conversations keep the language pair they were started with;
-  changing languages starts a new session and never rewrites old messages.
-- **Text translation:** a separate page for typed text. It uses the same
-  language pair and speaks the result on demand, but never writes into chat
-  history.
-- **History:** long-press a conversation to rename it or delete it. Several
+- **Pull-down menu:** `History`, `Text translation`, `New chat`, `Settings`.
+  `Languages` was removed: changing languages is done through `New chat`, so
+  there is no duplicate entry. Saved conversations keep the language pair they
+  were started with; changing languages starts a new session and never rewrites
+  old messages.
+- **Text translation:** a separate page for typed text. The swap button sits to
+  the right of the language selectors with an exchange icon, and the input has a
+  plain **Clear** button instead of a tiny floating cross. The page speaks the
+  result on demand but never writes into chat history. It shows its own
+  preparation card listing only the translation models needed for the selected
+  direction.
+- **History:** searchable by conversation title, language names, original text
+  and translation. Long-press a conversation to rename it or delete it. Several
   deletions share one undo countdown; the list is rebuilt only once. The first
   item in the pull-down menu is `Delete all`: it keeps an 8-second undo
   countdown before wiping every conversation.
-- **Settings:** lists downloaded sets with their language, kind and size in
-  collapsible `Speech recognition`, `Voice` and `Translation` sections, and
-  deletes each own set separately (also with an undo countdown). Sets marked
-  `shared` belong to `harbour-opencode` and are read-only. The collapsible
-  `About` section at the bottom shows the build version.
+- **Settings / model management:** shows total storage used and current-pair
+  status, with the same preparation card when something is missing. Available
+  **speech recognition** engines can be selected (fast/compact Tiny and Base Q5,
+  Small Q5 recommended, Small full and Medium Q5 for best quality/slower);
+  downloaded voices and translation sets are shown in collapsible sections with
+  their language, size, `Needed for the current languages` marker, and deletion
+  controls with undo. Sets marked `shared` belong to `harbour-opencode` and are
+  read-only. The collapsible `About` section at the bottom shows the build
+  version.
 - **Language dialog:** a standard Sailfish `Dialog` — swipe forward to apply,
   back to cancel. Both pickers show the saved pair on open.
 
@@ -76,9 +87,22 @@ The app binary needs Sailfish's Qt5/Silica headers, so it is built in the SDK �
 `mbuild.sh` wraps the Docker image used by the other Sailfish projects here:
 
 ```sh
-sg docker -c "./mbuild.sh"            # debug
-sg docker -c "./mbuild.sh --release"  # release
+sg docker -c "./mbuild.sh"                              # debug aarch64
+sg docker -c "./mbuild.sh --release"                    # release aarch64
+sg docker -c "./mbuild.sh --release --armv7hl"          # release 32-bit ARM
+sg docker -c "./mbuild.sh --release --both"             # both arches, one Release
+sg docker -c "./mbuild.sh --release --fast"             # faster dev release (no LTO)
 ```
+
+Both architectures are supported: the Rust app and `whisper-cli` are built for
+the target CPU, and Piper uses the matching prebuilt release (`aarch64` or
+`armv7l`) from the cache. Models are architecture-independent.
+
+Builds are cached under `~/.cache/harbour-translate-sailfish` (Cargo target,
+whisper.cpp sources/objects and Piper binaries per architecture). The RPM
+version is read from `/usr/share/harbour-translate/version` at runtime, so
+bumping `Release` or changing QML does not force a Rust relink; use `--fast`
+for quick Rust iteration without LTO.
 
 The RPM lands in the project root. The spec installs the GUI launcher into
 `/usr/bin` and the heavy payload (`whisper-cli`, `piper`) into
@@ -93,7 +117,7 @@ pair needs, via the system `curl`:
 
 | Kind | Example | Source | Size |
 |---|---|---|---|
-| STT | `whisper-small` (multilingual) | `ggerganov/whisper.cpp` | 488 MB |
+| STT | `whisper-tiny-q5_1` / `base-q5_1` / `small-q5_1` / `small` / `medium-q5_0` (multilingual; selectable in Settings) | `ggerganov/whisper.cpp` | 32–539 MB |
 | MT | `opus-mt-ru-en` / `opus-mt_tiny_*` | `Helsinki-NLP` | 51–305 MB |
 | TTS | one piper voice per selected language | `rhasspy/piper-voices` | 63–77 MB |
 
@@ -130,9 +154,14 @@ keep all user data.
 
 - [x] Offline STT → MT → text pipeline, host-tested core without Qt.
 - [x] User-selectable language pairs, direct/pivot routes, on-demand files.
-- [x] Two chats with swipe, shared spinner, two labelled PTT buttons.
-- [x] Saved sessions, History screen, read-only chat playback.
-- [x] Speaker icon for on-demand playback (silent by default).
+- [x] Two chats with swipe/tabs, shared spinner, two labelled PTT buttons.
+- [x] Saved sessions, searchable History screen, read-only chat playback.
+- [x] Speaker icon for on-demand playback (silent by default), downloading only
+      the missing voice.
+- [x] Clear preparation/download UX with component list, progress bar and
+      mode-specific downloads; Settings model management with selectable STT
+      models and storage summary.
+- [x] armv7hl (32-bit ARM) build support alongside aarch64.
 - [ ] UI translations and the OpenRepos listing.
 
 ## License

@@ -62,6 +62,30 @@ pub fn pending_bytes(pending: &[Pending]) -> u64 {
     pending.iter().map(|p| p.file.bytes).sum()
 }
 
+/// Недостающие файлы, сгруппированные по набору (для понятного списка в UI).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingSet {
+    pub model: &'static ModelFile,
+    /// Сколько байт ещё надо скачать для этого набора.
+    pub bytes: u64,
+}
+
+/// Сгруппировать недостающие файлы по наборам, сохранив порядок каталога.
+pub fn pending_sets(models: &[&'static ModelFile]) -> Vec<PendingSet> {
+    let mut out: Vec<PendingSet> = Vec::new();
+    for item in pending(models) {
+        if let Some(existing) = out.iter_mut().find(|set| set.model.id == item.model.id) {
+            existing.bytes += item.file.bytes;
+        } else {
+            out.push(PendingSet {
+                model: item.model,
+                bytes: item.file.bytes,
+            });
+        }
+    }
+    out
+}
+
 /// Скачать всё недостающее. `on_progress` зовётся по ходу (не чаще `POLL`).
 ///
 /// Файл качается в `<имя>.part` и переименовывается только после успешной
@@ -87,7 +111,7 @@ pub fn download_all(
         if item.file.bytes > 0 && size != item.file.bytes {
             let _ = std::fs::remove_file(&target);
             return Err(format!(
-                "{}: размер {size} B, ожидали {} B",
+                "{}: got {size} B, expected {} B",
                 item.file.filename, item.file.bytes
             ));
         }
@@ -138,7 +162,7 @@ fn fetch(
                 if !status.success() {
                     let _ = std::fs::remove_file(&part);
                     return Err(format!(
-                        "{}: curl завершился с кодом {}",
+                        "{}: curl exited with code {}",
                         item.file.filename,
                         status.code().unwrap_or(-1)
                     ));

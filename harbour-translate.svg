@@ -1,23 +1,36 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="86" height="86" viewBox="0 0 86 86">
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 86 86">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="86" y2="86" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#38bdf8"/>
-      <stop offset="1" stop-color="#4f46e5"/>
+      <stop offset="0" stop-color="#2d18b4"/>
+      <stop offset="1" stop-color="#d610e5"/>
     </linearGradient>
+    <linearGradient id="shine" x1="10" y1="4" x2="65" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="0.55" stop-color="#ffffff" stop-opacity="0.04"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="shadow" x="-25%" y="-25%" width="150%" height="155%">
+      <feDropShadow dx="0" dy="1.4" stdDeviation="1.3" flood-color="#170447" flood-opacity="0.28"/>
+    </filter>
   </defs>
 
-  <!-- Скруглённый квадрат-подложка -->
-  <rect x="3" y="3" width="80" height="80" rx="18" ry="18" fill="url(#bg)"/>
+  <!-- Sailfish leaf silhouette -->
+  <path d="M84.277 0.4 L43 0.4 C19.417 0.4 0.3 19.466 0.3 42.995 L0.3 84.18 C0.3 84.964 0.937 85.6 1.723 85.6 L43 85.6 C66.583 85.6 85.7 66.524 85.7 42.994 L85.7 1.82 C85.7 1.035 85.063 0.4 84.277 0.4 Z"
+        fill="url(#bg)"/>
+  <path d="M84.277 0.4 L43 0.4 C19.417 0.4 0.3 19.466 0.3 42.995 L0.3 84.18 C0.3 84.964 0.937 85.6 1.723 85.6 L43 85.6 C66.583 85.6 85.7 66.524 85.7 42.994 L85.7 1.82 C85.7 1.035 85.063 0.4 84.277 0.4 Z"
+        fill="url(#shine)"/>
 
-  <!-- Речевое облако -->
-  <path d="M26 16h34a12 12 0 0 1 12 12v18a12 12 0 0 1-12 12H42l-12 11V58h-4a12 12 0 0 1-12-12V28a12 12 0 0 1 12-12z"
-        fill="#ffffff"/>
+  <!-- Back speech bubble: 文 -->
+  <g filter="url(#shadow)">
+    <path d="M52 17.5 h21 a8 8 0 0 1 8 8 v14 a8 8 0 0 1 -8 8 h-3.5 l-7.5 8.5 v-8.5 h-10 a8 8 0 0 1 -8 -8 v-14 a8 8 0 0 1 8 -8 z"
+          fill="#efe5ff"/>
+  </g>
+  <text x="62.5" y="35.5" text-anchor="middle" font-family="Droid Sans Fallback" font-size="20.5" font-weight="bold" fill="#6d28d9">文</text>
 
-  <!-- «Я» → «A» -->
-  <path d="M38 35h9m-3.5-3.5L47 35l-3.5 3.5" fill="none" stroke="#4f46e5"
-        stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="24" y="44" font-family="sans-serif" font-size="16" font-weight="700"
-        text-anchor="middle" fill="#0f172a">Я</text>
-  <text x="59" y="44" font-family="sans-serif" font-size="16" font-weight="700"
-        text-anchor="middle" fill="#0f172a">A</text>
+  <!-- Front speech bubble: A -->
+  <g filter="url(#shadow)">
+    <path d="M22 31.5 h25 a8.5 8.5 0 0 1 8.5 8.5 v14.5 a8.5 8.5 0 0 1 -8.5 8.5 h-10.5 l-8 9 v-9 h-6.5 a8.5 8.5 0 0 1 -8.5 -8.5 v-14.5 a8.5 8.5 0 0 1 8.5 -8.5 z"
+          fill="#ffffff"/>
+  </g>
+  <text x="35" y="54.5" text-anchor="middle" font-family="DejaVu Sans" font-size="25" font-weight="bold" fill="#4f46e5">A</text>
 </svg>

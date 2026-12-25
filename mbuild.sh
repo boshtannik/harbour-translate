@@ -1,32 +1,57 @@
 #!/bin/sh
 # Build harbour-translate (RPM) via mb2 in the sailo-rs Docker image
-# (Rust + Sailfish OS SDK, aarch64).
+# (Rust + Sailfish OS SDK). Supports aarch64 (default) and armv7hl (32-bit ARM).
 #
 # Usage:
-#   sg docker -c "./mbuild.sh"            # debug — fast, no optimizations
-#   sg docker -c "./mbuild.sh --release"  # release — optimized, for distribution
+#   sg docker -c "./mbuild.sh"                        # debug aarch64
+#   sg docker -c "./mbuild.sh --release"              # release aarch64
+#   sg docker -c "./mbuild.sh --release --armv7hl"    # release 32-bit ARM
+#   sg docker -c "./mbuild.sh --release --both"       # both arches, same Release
+#   sg docker -c "./mbuild.sh --release --fast"       # faster dev release (no LTO)
 #
 # The cargo target cache lives on the host ($CACHE) and survives container
-# runs, so rebuilds only touch the crates that changed.
+# runs, so rebuilds only touch the crates that changed. Whisper sources and
+# Piper binaries are cached separately per architecture.
 set -e
 
 PROJ="$(cd "$(dirname "$0")" && pwd)"
-OUT="$HOME/.cache/harbour-translate-sailfish/out"
 CACHE="$HOME/.cache/harbour-translate-sailfish/cache"
-IMAGE=registry.gitlab.com/whisperfish/sailo-rs/rust-aarch64-5.1.0.11:sfos-5-1
 
 MODE=debug
+ARCH=aarch64
+BUILD_BOTH=0
+FAST=0
 for arg in "$@"; do
     case "$arg" in
         --release) MODE=release ;;
+        --fast) FAST=1 ;;
+        --aarch64) ARCH=aarch64 ;;
+        --armv7hl|--arm|--32) ARCH=armv7hl ;;
+        --arch=*) ARCH="${arg#--arch=}" ;;
+        --both|--all-arches) BUILD_BOTH=1 ;;
         -h|--help)
             echo "Build harbour-translate (RPM)."
-            echo "  ./mbuild.sh            — debug (default, fast)."
-            echo "  ./mbuild.sh --release  — fully optimized."
+            echo "  ./mbuild.sh                         — debug aarch64 (default)."
+            echo "  ./mbuild.sh --release               — release aarch64."
+            echo "  ./mbuild.sh --release --armv7hl     — release 32-bit ARM (armv7hl)."
+            echo "  ./mbuild.sh --release --both        — release both arches with one Release."
+            echo "  ./mbuild.sh --release --fast        — faster dev release (no LTO, more codegen units)."
+            echo "Architecture flags: --aarch64, --armv7hl (aliases: --arm, --32), --arch=<arch>."
             exit 0 ;;
-        *) echo "unknown flag: $arg (only --release is allowed)"; exit 1 ;;
+        *) echo "unknown flag: $arg (allowed: --release, --fast, --aarch64, --armv7hl, --both)" >&2; exit 1 ;;
     esac
 done
+
+case "$ARCH" in
+    aarch64|armv7hl) ;;
+    *) echo "unsupported architecture: $ARCH (allowed: aarch64, armv7hl)" >&2; exit 1 ;;
+esac
+
+if [ "$BUILD_BOTH" -eq 1 ]; then
+    ARCHES="aarch64 armv7hl"
+else
+    ARCHES="$ARCH"
+fi
 
 command -v docker >/dev/null 2>&1 || {
     echo "docker not found: the RPM is built in the sailo-rs image." >&2
@@ -43,75 +68,108 @@ for size in 86x86 108x108 128x128 172x172; do
     }
 done
 
-mkdir -p "$OUT"
 mkdir -p "$CACHE/cargo"
-chmod 777 "$CACHE" "$CACHE/cargo"
-chmod 777 "$OUT"
-rm -f "$OUT"/*.rpm
+chmod 777 "$CACHE" "$CACHE/cargo" 2>/dev/null || true
 
-# Bump Release so the phone/repo sees each build as an update
+# Bump Release once so every architecture built in this run shares it
 # (standard RPM versioning: X.Y.Z-N, Release grows on every build).
 SPEC="$PROJ/rpm/harbour-translate.spec"
 REL="$(sed -n 's/^Release:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$SPEC")"
 sed -i "s/^Release:.*/Release:    $((REL + 1))/" "$SPEC"
 echo "release: $REL -> $((REL + 1))"
 
-docker run --rm \
-  -e MBUILD_MODE="$MODE" \
-  -e CARGO_HOME=/home/mersdk/cargo-cache/cargo-home \
-  -e CARGO_NET_RETRY=10 \
-  -e CARGO_HTTP_TIMEOUT=300 \
-  -e CARGO_HTTP_LOW_SPEED_LIMIT=0 \
-  -v "$PROJ:/src:ro" \
-  -v "$OUT:/out" \
-  -v "$CACHE:/home/mersdk/cargo-cache" \
-  "$IMAGE" bash -lc '
-  set -e
-  echo "MBUILD_MODE=$MBUILD_MODE"
-  rm -rf ~/translate-build
-  mkdir -p ~/translate-build
-  cd /src
-  tar -cf - \
-    --exclude=./.git \
-    --exclude=./vault \
-    --exclude=./target \
-    --exclude=./core/target \
-    --exclude=./third_party \
-    . | tar -xf - -C ~/translate-build
-  cd ~/translate-build
-  # whisper.cpp (STT) — kept in $HOME/cargo-cache (a persistent volume), so it
-  # is downloaded once and reused by later builds.
-  if [ ! -d "$HOME/cargo-cache/whisper.cpp" ]; then
-    curl -fsSL -o /tmp/whisper.cpp.tar.gz \
-      "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.5.4.tar.gz"
-    tar -xzf /tmp/whisper.cpp.tar.gz -C "$HOME/cargo-cache"
-    mv "$HOME/cargo-cache"/whisper.cpp-1.5.4 "$HOME/cargo-cache/whisper.cpp"
-  fi
-  mkdir -p third_party
-  ln -sfn "$HOME/cargo-cache/whisper.cpp" third_party/whisper.cpp
-  # whisper-cli patch: adds --audio-ctx (encoder window trimmed to the
-  # recording; ~2x faster recognition, the FUTO approach).
-  if ! grep -qF -- "--audio-ctx" third_party/whisper.cpp/examples/main/main.cpp; then
-    patch -p1 -d third_party/whisper.cpp < /src/packaging/whisper-cli-audio-ctx.patch
-    echo "whisper-cli: --audio-ctx patch applied"
-  else
-    echo "whisper-cli: --audio-ctx patch already applied"
-  fi
-  ls -d third_party/whisper.cpp
-  # Piper (TTS): a ready-made static aarch64 build.
-  if [ ! -e "$HOME/cargo-cache/piper-aarch64/piper/piper" ]; then
-    curl -fsSL -o /tmp/piper-aarch64.tar.gz \
-      "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_aarch64.tar.gz"
-    rm -rf "$HOME/cargo-cache/piper-aarch64"
-    mkdir -p "$HOME/cargo-cache/piper-aarch64"
-    tar -xzf /tmp/piper-aarch64.tar.gz -C "$HOME/cargo-cache/piper-aarch64"
-  fi
-  find "$HOME/cargo-cache/piper-aarch64" -maxdepth 2 -name piper -type f
-  ls -l "$HOME/cargo-cache/piper-aarch64/piper"
-  mb2 -n -t SailfishOS-5.1.0.11-aarch64 --no-snapshot=force build
-  echo "=== RPM ($MBUILD_MODE) ==="
-  ls -l RPMS/*.rpm
-  cp -v RPMS/*.rpm /out/
-'
+build_arch() {
+    arch="$1"
+    case "$arch" in
+        aarch64)
+            image="registry.gitlab.com/whisperfish/sailo-rs/rust-aarch64-5.1.0.11:sfos-5-1"
+            target="SailfishOS-5.1.0.11-aarch64"
+            ;;
+        armv7hl)
+            image="registry.gitlab.com/whisperfish/sailo-rs/rust-armv7hl-5.1.0.11:sfos-5-1"
+            target="SailfishOS-5.1.0.11-armv7hl"
+            ;;
+    esac
+    out="$HOME/.cache/harbour-translate-sailfish/out-$arch"
+    mkdir -p "$out"
+    chmod 777 "$out"
+    rm -f "$out"/*.rpm
 
-cp -v "$OUT"/*.rpm "$PROJ"
+    echo "=== building $arch ($MODE) ==="
+    docker run --rm \
+      -e MBUILD_MODE="$MODE" \
+      -e MBUILD_ARCH="$arch" \
+      -e MBUILD_TARGET="$target" \
+      -e MBUILD_FAST="$FAST" \
+      -e CARGO_HOME=/home/mersdk/cargo-cache/cargo-home \
+      -e CARGO_NET_RETRY=10 \
+      -e CARGO_HTTP_TIMEOUT=300 \
+      -e CARGO_HTTP_LOW_SPEED_LIMIT=0 \
+      -v "$PROJ:/src:ro" \
+      -v "$out:/out" \
+      -v "$CACHE:/home/mersdk/cargo-cache" \
+      "$image" bash -lc '
+      set -e
+      echo "MBUILD_MODE=$MBUILD_MODE MBUILD_ARCH=$MBUILD_ARCH MBUILD_TARGET=$MBUILD_TARGET"
+      rm -rf ~/translate-build
+      mkdir -p ~/translate-build
+      cd /src
+      tar -cf - \
+        --exclude=./.git \
+        --exclude=./vault \
+        --exclude=./target \
+        --exclude=./core/target \
+        --exclude=./third_party \
+        . | tar -xf - -C ~/translate-build
+      cd ~/translate-build
+      # whisper.cpp (STT): source + build artifacts are cached per arch so
+      # aarch64 and armv7hl never overwrite each other.
+      WHISPER_DIR="$HOME/cargo-cache/whisper.cpp-$MBUILD_ARCH"
+      if [ ! -d "$WHISPER_DIR" ]; then
+        rm -rf "/tmp/whisper-$MBUILD_ARCH"
+        mkdir -p "/tmp/whisper-$MBUILD_ARCH"
+        curl -fsSL -o "/tmp/whisper-$MBUILD_ARCH.tar.gz" \
+          "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.5.4.tar.gz"
+        tar -xzf "/tmp/whisper-$MBUILD_ARCH.tar.gz" -C "/tmp/whisper-$MBUILD_ARCH"
+        rm -rf "$WHISPER_DIR"
+        mv "/tmp/whisper-$MBUILD_ARCH/whisper.cpp-1.5.4" "$WHISPER_DIR"
+        rm -rf "/tmp/whisper-$MBUILD_ARCH" "/tmp/whisper-$MBUILD_ARCH.tar.gz"
+      fi
+      mkdir -p third_party
+      ln -sfn "$WHISPER_DIR" third_party/whisper.cpp
+      # whisper-cli patch: adds --audio-ctx (encoder window trimmed to the
+      # recording; ~2x faster recognition, the FUTO approach).
+      if ! grep -qF -- "--audio-ctx" third_party/whisper.cpp/examples/main/main.cpp; then
+        patch -p1 -d third_party/whisper.cpp < /src/packaging/whisper-cli-audio-ctx.patch
+        echo "whisper-cli: --audio-ctx patch applied"
+      else
+        echo "whisper-cli: --audio-ctx patch already applied"
+      fi
+      ls -d third_party/whisper.cpp
+      # Piper (TTS): ready-made static build for each architecture.
+      PIPER_DIR="$HOME/cargo-cache/piper-$MBUILD_ARCH"
+      if [ ! -e "$PIPER_DIR/piper/piper" ]; then
+        case "$MBUILD_ARCH" in
+          aarch64) PIPER_ASSET="piper_linux_aarch64.tar.gz" ;;
+          armv7hl) PIPER_ASSET="piper_linux_armv7l.tar.gz" ;;
+        esac
+        curl -fsSL -o "/tmp/$PIPER_ASSET" \
+          "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/$PIPER_ASSET"
+        rm -rf "$PIPER_DIR"
+        mkdir -p "$PIPER_DIR"
+        tar -xzf "/tmp/$PIPER_ASSET" -C "$PIPER_DIR"
+        rm -f "/tmp/$PIPER_ASSET"
+      fi
+      find "$PIPER_DIR" -maxdepth 2 -name piper -type f
+      ls -l "$PIPER_DIR/piper"
+      mb2 -n -t "$MBUILD_TARGET" --no-snapshot=force build
+      echo "=== RPM $MBUILD_ARCH ($MBUILD_MODE) ==="
+      ls -l RPMS/*.rpm
+      cp -v RPMS/*.rpm /out/
+    '
+    cp -v "$out"/*.rpm "$PROJ"
+}
+
+for arch in $ARCHES; do
+    build_arch "$arch"
+done

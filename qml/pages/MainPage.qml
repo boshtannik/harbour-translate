@@ -7,7 +7,6 @@ Page {
 
     property var messagesA: []
     property var messagesB: []
-    property string missingSize: ""
     // Общая позиция списков: пузыри в обоих чатах всегда показывают
     // одну и ту же фразу, даже если тексты разной длины.
     property int syncedIndex: -1
@@ -47,7 +46,6 @@ Page {
     Component.onCompleted: {
         if (typeof bridge !== "undefined") {
             bridge.missing_models()
-            missingSize = bridge.missing_size()
             rebuild()
         }
     }
@@ -56,21 +54,38 @@ Page {
         target: (typeof bridge !== "undefined") ? bridge : null
         onMessages_changed: page.rebuild()
         onLanguages_changed: page.rebuild()
-        onNeeds_setup_changed: page.missingSize = bridge.missing_size()
     }
 
     PageHeader {
         id: header
+        width: parent.width
         title: (typeof bridge !== "undefined")
             ? app.languageName(bridge.lang_a) + " ↔ " + app.languageName(bridge.lang_b)
             : qsTr("Translate")
     }
 
-    // Первый запуск и подготовка: только языки и прогресс, без слова «модель».
+    ChatSwitcher {
+        id: chatSwitcher
+
+        anchors {
+            top: header.bottom
+            left: parent.left
+            right: parent.right
+        }
+        langA: (typeof bridge !== "undefined") ? bridge.lang_a : ""
+        langB: (typeof bridge !== "undefined") ? bridge.lang_b : ""
+        activeIndex: chats.activeIndex
+        onSelected: {
+            snapAnimation.to = index * chats.width
+            snapAnimation.start()
+        }
+    }
+
+    // Первый запуск и подготовка: только языки и понятный список компонентов.
     Column {
         id: setupBanner
         anchors {
-            top: header.bottom
+            top: chatSwitcher.bottom
             left: parent.left
             right: parent.right
             leftMargin: Theme.horizontalPageMargin
@@ -82,7 +97,7 @@ Page {
 
         Label {
             width: parent.width
-            visible: bridge.needs_languages
+            visible: (typeof bridge !== "undefined") && bridge.needs_languages
             wrapMode: Text.Wrap
             color: Theme.highlightColor
             text: qsTr("Choose the two languages for this conversation")
@@ -90,28 +105,17 @@ Page {
 
         Button {
             width: parent.width
-            visible: bridge.needs_languages
+            visible: (typeof bridge !== "undefined") && bridge.needs_languages
             text: qsTr("Choose languages")
             onClicked: app.openLanguages()
         }
 
-        Label {
+        PreparationPanel {
             width: parent.width
-            visible: bridge.needs_setup && !bridge.needs_languages
-            wrapMode: Text.Wrap
-            color: Theme.highlightColor
-            text: bridge.dl_busy ? qsTr("Getting ready…") + " " + bridge.dl_label
-                                 : qsTr("Getting ready for the first conversation")
-        }
-
-        Button {
-            width: parent.width
-            visible: bridge.needs_setup && !bridge.needs_languages && !bridge.dl_busy
-            text: qsTr("Continue") + (page.missingSize !== "" ? " (" + page.missingSize + ")" : "")
-            onClicked: {
-                if (typeof bridge !== "undefined")
-                    bridge.download_models()
-            }
+            mode: "voice"
+            active: (typeof bridge !== "undefined") && !bridge.needs_languages
+            heading: qsTr("Prepare offline translation")
+            explanation: qsTr("Download the components needed for this conversation. A large download over Wi-Fi is recommended.")
         }
     }
 
@@ -119,7 +123,7 @@ Page {
         id: chatArea
         clip: true
         anchors {
-            top: setupBanner.visible ? setupBanner.bottom : header.bottom
+            top: setupBanner.visible ? setupBanner.bottom : chatSwitcher.bottom
             left: parent.left
             right: parent.right
             bottom: inputPanel.top
@@ -285,39 +289,6 @@ Page {
             }
         }
 
-        // Подсказка вместо точек: стрелка показывает, куда свайпнуть, а код
-        // языка — какой чат откроется. Нажатие переключает так же, как свайп.
-        MouseArea {
-            anchors {
-                horizontalCenter: parent.horizontalCenter
-                bottom: parent.bottom
-                bottomMargin: Theme.paddingLarge
-            }
-            width: swipeHint.width + Theme.paddingLarge
-            height: Theme.itemSizeSmall
-
-            onClicked: {
-                var next = (chats.activeIndex === 0) ? 1 : 0
-                snapAnimation.to = next * chats.width
-                snapAnimation.start()
-            }
-
-            Label {
-                id: swipeHint
-                anchors.centerIn: parent
-                font.pixelSize: Theme.fontSizeSmall
-                color: Theme.secondaryColor
-                text: {
-                    if (typeof bridge === "undefined")
-                        return ""
-                    // Активен левый чат → следующий справа, свайп влево.
-                    if (chats.activeIndex === 0)
-                        return "← " + bridge.lang_b.toUpperCase()
-                    // Активен правый чат → следующий слева, свайп вправо.
-                    return bridge.lang_a.toUpperCase() + " →"
-                }
-            }
-        }
     }
     }
 }

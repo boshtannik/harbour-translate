@@ -59,6 +59,7 @@ Page {
 
     PageHeader {
         id: header
+        width: parent.width
         title: page.title !== "" ? page.title
                : ((page.speakerLang !== "" && page.targetLang !== ""
                    && page.speakerLang !== page.targetLang)
@@ -68,9 +69,27 @@ Page {
 
     AppMenu { showNewChat: false }
 
-    Flickable {
+    ChatSwitcher {
+        id: chatSwitcher
+
         anchors {
             top: header.bottom
+            left: parent.left
+            right: parent.right
+        }
+        langA: page.langA
+        langB: page.langB
+        activeIndex: chats.activeIndex
+        onSelected: {
+            snapAnimation.to = index * chats.width
+            snapAnimation.start()
+        }
+    }
+
+    Flickable {
+        id: chats
+        anchors {
+            top: chatSwitcher.bottom
             left: parent.left
             right: parent.right
             bottom: parent.bottom

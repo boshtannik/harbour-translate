@@ -1,7 +1,7 @@
 import QtQuick 2.6
 import Sailfish.Silica 1.0
 
-// Общее меню приложения: History и Languages доступны и из чата, и из истории.
+// Общее меню приложения: History, Text translation, Settings и New chat.
 PullDownMenu {
     property bool showHistory: true
     property bool showNewChat: true
@@ -15,11 +15,6 @@ PullDownMenu {
     MenuItem {
         text: qsTr("Text translation")
         onClicked: app.openTextTranslate()
-    }
-
-    MenuItem {
-        text: qsTr("Languages")
-        onClicked: app.openLanguages()
     }
 
     MenuItem {

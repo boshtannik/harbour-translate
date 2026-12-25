@@ -261,6 +261,12 @@ impl ChatHistory {
                     if !history.sessions.iter().any(|s| s.id == history.active_id) {
                         history.active_id = history.sessions.last().unwrap().id.clone();
                     }
+                    // Old files could contain empty conversations; keep only the
+                    // active working chat if it is still empty.
+                    let active_id = history.active_id.clone();
+                    history
+                        .sessions
+                        .retain(|s| !s.messages.is_empty() || s.id == active_id);
                     history
                 }
                 Err(e) => {
@@ -326,8 +332,34 @@ impl ChatHistory {
     }
 
     /// Начать новую сессию с текущей парой языков: старая остаётся в History.
+    ///
+    /// Пустой активный диалог переиспользуется (а не плодит пустые записи в
+    /// History); пустые неактивные сессии удаляются.
     pub fn start_session(&mut self, lang_a: &str, lang_b: &str) -> &ChatSession {
         let created = now();
+        let active_id = self.active_id.clone();
+        if let Some(active) = self
+            .sessions
+            .iter_mut()
+            .find(|session| session.id == active_id)
+        {
+            if active.messages.is_empty() {
+                active.lang_a = lang_a.to_string();
+                active.lang_b = lang_b.to_string();
+                active.created_at = created;
+                active.title.clear();
+                self.sessions
+                    .retain(|session| !session.messages.is_empty() || session.id == active_id);
+                return self
+                    .sessions
+                    .iter()
+                    .find(|session| session.id == active_id)
+                    .expect("active session exists");
+            }
+        }
+
+        self.sessions
+            .retain(|session| !session.messages.is_empty() || session.id == active_id);
         let id = session_id(created, self.sessions.len() as u64);
         self.sessions
             .push(ChatSession::new(id.clone(), created, lang_a, lang_b));
@@ -366,37 +398,91 @@ impl ChatHistory {
             .find(|m| m.id == id)
     }
 
-    /// Список диалогов для History.
+    fn summary_for(&self, s: &ChatSession) -> SessionSummary {
+        let (speaker_lang, target_lang) = s
+            .messages
+            .last()
+            .map(|m| (m.speaker_lang.clone(), m.target_lang.clone()))
+            .unwrap_or_default();
+        SessionSummary {
+            id: s.id.clone(),
+            created_at: s.created_at,
+            message_count: s.messages.len(),
+            lang_a: s.lang_a.clone(),
+            lang_b: s.lang_b.clone(),
+            speaker_lang,
+            target_lang,
+            title: s.title.clone(),
+            preview: s
+                .messages
+                .first()
+                .map(|m| {
+                    let text = m.text_for(&m.speaker_lang);
+                    text.chars().take(60).collect()
+                })
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Список диалогов для History. Пустые сессии не показываются.
     pub fn summaries(&self) -> Vec<SessionSummary> {
         self.sessions
             .iter()
-            .map(|s| {
-                let (speaker_lang, target_lang) = s
-                    .messages
-                    .last()
-                    .map(|m| (m.speaker_lang.clone(), m.target_lang.clone()))
-                    .unwrap_or_default();
-                SessionSummary {
-                    id: s.id.clone(),
-                    created_at: s.created_at,
-                    message_count: s.messages.len(),
-                    lang_a: s.lang_a.clone(),
-                    lang_b: s.lang_b.clone(),
-                    speaker_lang,
-                    target_lang,
-                    title: s.title.clone(),
-                    preview: s
-                        .messages
-                        .first()
-                        .map(|m| {
-                            let text = m.text_for(&m.speaker_lang);
-                            text.chars().take(60).collect()
-                        })
-                        .unwrap_or_default(),
-                }
-            })
+            .filter(|session| !session.messages.is_empty())
+            .map(|s| self.summary_for(s))
             .collect()
     }
+
+    /// Найти диалоги по названию, языкам или тексту сообщений (без учёта
+    /// регистра). Для совпавшего сообщения в `preview` попадает его начало,
+    /// чтобы в списке было видно, почему диалог нашёлся.
+    pub fn search_summaries(&self, query: &str) -> Vec<SessionSummary> {
+        let needle = query.trim().to_lowercase();
+        if needle.is_empty() {
+            return self.summaries();
+        }
+        let mut out = Vec::new();
+        for session in &self.sessions {
+            if session.messages.is_empty() {
+                continue;
+            }
+            let title_match = session.title.to_lowercase().contains(&needle);
+            let language_match = [&session.lang_a, &session.lang_b].iter().any(|code| {
+                code.to_lowercase().contains(&needle)
+                    || catalog::language_name(code)
+                        .to_lowercase()
+                        .contains(&needle)
+            });
+            let message_match = session.messages.iter().find_map(|message| {
+                if message.original_text.to_lowercase().contains(&needle) {
+                    Some(message.original_text.as_str())
+                } else if message.translated_text.to_lowercase().contains(&needle) {
+                    Some(message.translated_text.as_str())
+                } else {
+                    None
+                }
+            });
+            if title_match || language_match || message_match.is_some() {
+                let mut summary = self.summary_for(session);
+                if let Some(text) = message_match {
+                    summary.preview = snippet(text, 80);
+                }
+                out.push(summary);
+            }
+        }
+        out
+    }
+}
+
+/// Начало текста для превью поиска (не разрывает Unicode).
+fn snippet(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
 
 /// Unix-секунды; в тестах время не критично.
@@ -462,7 +548,8 @@ mod tests {
         assert_eq!(loaded.sessions.len(), 2);
         assert!(loaded.active().unwrap().messages.is_empty());
         assert_eq!(loaded.languages(), ("fr".into(), "ru".into()));
-        assert_eq!(loaded.summaries().len(), 2);
+        // The active empty chat is not shown in History.
+        assert_eq!(loaded.summaries().len(), 1);
         assert_eq!(loaded.summaries()[0].lang_a, "de");
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -471,6 +558,11 @@ mod tests {
     #[test]
     fn deleting_a_session_keeps_a_valid_active_chat() {
         let mut history = ChatHistory::new(1000, "ru", "en");
+        history
+            .active_mut()
+            .unwrap()
+            .messages
+            .push(ChatMessage::new(1, "ru", "en", 1001));
         let first = history.active().unwrap().id.clone();
         history.start_session("de", "fr");
         let second = history.active().unwrap().id.clone();
@@ -508,7 +600,7 @@ mod tests {
             ("es", "nl")
         );
         assert_eq!(history.languages(), ("es".into(), "nl".into()));
-        assert_eq!(history.summaries().len(), 1);
+        assert!(history.summaries().is_empty());
         // Счётчик не сбрасывается: старый фоновый перевод не должен получить
         // id нового сообщения.
         assert_eq!(history.next_message_id(), 2);
@@ -532,7 +624,7 @@ mod tests {
         assert_eq!(summary.target_lang, "ru");
 
         let empty = ChatHistory::new(1000, "en", "fr");
-        assert_eq!(empty.summaries()[0].speaker_lang, "");
+        assert!(empty.summaries().is_empty());
     }
 
     #[test]
@@ -543,6 +635,11 @@ mod tests {
 
         let mut history = ChatHistory::new(1000, "ru", "en");
         let id = history.active().unwrap().id.clone();
+        history
+            .active_mut()
+            .unwrap()
+            .messages
+            .push(ChatMessage::new(1, "ru", "en", 1001));
         assert!(history.rename_session(&id, "  Поездка  "));
         assert!(!history.rename_session("missing", " x "));
         history.save(&file).unwrap();
@@ -563,5 +660,66 @@ mod tests {
         let history = ChatHistory::load(&file, "ru", "en");
         assert_eq!(history.sessions.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn empty_chats_are_not_listed_and_new_chat_reuses_empty_active() {
+        let mut history = ChatHistory::new(1000, "ru", "en");
+        assert!(history.summaries().is_empty());
+        let first_id = history.active().unwrap().id.clone();
+
+        // Starting a new chat while active is empty reuses it (no duplicate).
+        history.start_session("de", "fr");
+        assert_eq!(history.sessions.len(), 1);
+        assert_eq!(history.active().unwrap().id, first_id);
+        assert_eq!(history.languages(), ("de".into(), "fr".into()));
+        assert!(history.summaries().is_empty());
+
+        // Once it has a message, a new chat creates a separate empty active chat.
+        history
+            .active_mut()
+            .unwrap()
+            .messages
+            .push(ChatMessage::new(1, "de", "fr", 1001));
+        assert_eq!(history.summaries().len(), 1);
+        let old_id = history.active().unwrap().id.clone();
+        history.start_session("ru", "en");
+        assert_eq!(history.sessions.len(), 2);
+        assert_ne!(history.active().unwrap().id, old_id);
+        assert_eq!(history.summaries().len(), 1);
+        assert_eq!(history.summaries()[0].id, old_id);
+    }
+
+    #[test]
+    fn search_matches_titles_languages_and_message_text() {
+        let mut history = ChatHistory::new(1000, "ru", "en");
+        let first_id = history.active().unwrap().id.clone();
+        history.rename_session(&first_id, "Trip to Paris");
+        let msg_id = history.next_message_id();
+        let mut msg = ChatMessage::new(msg_id, "fr", "en", 1001);
+        msg.original_text = "Où est la laverie ?".into();
+        msg.translated_text = "Where is the laundry?".into();
+        msg.state = MessageState::Ready;
+        history.active_mut().unwrap().messages.push(msg);
+        history.start_session("de", "es");
+        let second_id = history.active().unwrap().id.clone();
+        let msg_id = history.next_message_id();
+        let mut msg = ChatMessage::new(msg_id, "de", "es", 1002);
+        msg.original_text = "Guten Morgen".into();
+        msg.translated_text = "Buenos días".into();
+        msg.state = MessageState::Ready;
+        history.active_mut().unwrap().messages.push(msg);
+
+        assert_eq!(history.search_summaries("").len(), 2);
+        assert_eq!(history.search_summaries("paris").len(), 1);
+        assert_eq!(history.search_summaries("laundry").len(), 1);
+        assert!(history.search_summaries("laundry")[0]
+            .preview
+            .contains("laundry"));
+        assert_eq!(history.search_summaries("morgen")[0].id, second_id);
+        // language names / codes
+        assert_eq!(history.search_summaries("Deutsch").len(), 1);
+        assert_eq!(history.search_summaries("Español").len(), 1);
+        assert!(history.search_summaries("nonexistent").is_empty());
+        let _ = first_id;
     }
 }

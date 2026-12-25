@@ -13,10 +13,6 @@ Page {
     property bool copied: false
     // Пока заполняем списки, не запускаем авто-замену пары.
     property bool loading: true
-    // Сколько надо скачать для текущей пары. Отдельное свойство нужно, чтобы
-    // блок «Продолжить» появлялся и после удаления наборов, когда страница уже
-    // открыта: обычная функция не обновляет QML-биндинги.
-    property string missingText: ""
     property string fromCode: codeAt(fromIndex)
     property string toCode: codeAt(toIndex)
 
@@ -88,11 +84,6 @@ Page {
         applyIndices()
         // Silica может создавать пункты ComboBox лениво — повторяем на тике.
         indexTimer.start()
-        page.refreshMissing()
-    }
-
-    function refreshMissing() {
-        page.missingText = (typeof bridge !== "undefined") ? bridge.missing_size() : ""
     }
 
     Timer {
@@ -141,16 +132,18 @@ Page {
         bridge.translate_text(input.text, fromCode, toCode)
     }
 
+    function clearInput() {
+        input.text = ""
+        page.copied = false
+        if (typeof bridge !== "undefined")
+            bridge.clear_text()
+    }
+
     Component.onCompleted: page.reload()
 
     Connections {
         target: (typeof bridge !== "undefined") ? bridge : null
         onLanguages_changed: page.reload()
-        // Удаление набора в Settings и завершение загрузки меняют размер
-        // недостающего — обновляем кнопку «Продолжить» сразу.
-        onNeeds_setup_changed: page.refreshMissing()
-        onDl_busy_changed: page.refreshMissing()
-        onError_changed: page.refreshMissing()
     }
 
     SilicaFlickable {
@@ -159,16 +152,16 @@ Page {
 
         PullDownMenu {
             MenuItem {
-                text: qsTr("New chat")
-                onClicked: app.openNewChat()
-            }
-            MenuItem {
                 text: qsTr("History")
                 onClicked: app.openHistory()
             }
             MenuItem {
                 text: qsTr("Settings")
                 onClicked: app.openSettings()
+            }
+            MenuItem {
+                text: qsTr("New chat")
+                onClicked: app.openNewChat()
             }
         }
 
@@ -179,37 +172,16 @@ Page {
 
             PageHeader { title: qsTr("Text translation") }
 
-            // Подготовка — только языки и прогресс, без слова «модель».
-            Label {
+            PreparationPanel {
+                id: textPreparation
+
                 x: Theme.horizontalPageMargin
                 width: parent.width - 2 * Theme.horizontalPageMargin
-                wrapMode: Text.Wrap
-                color: Theme.highlightColor
-                visible: (typeof bridge !== "undefined") && bridge.dl_busy
-                text: qsTr("Getting ready…") + (
-                          (typeof bridge !== "undefined" && bridge.dl_label !== "")
-                          ? " " + bridge.dl_label : "")
-            }
-
-            Column {
-                width: parent.width
-                spacing: Theme.paddingSmall
-                visible: page.missingText !== ""
-                         && (typeof bridge === "undefined" || !bridge.dl_busy)
-
-                Label {
-                    x: Theme.horizontalPageMargin
-                    width: parent.width - 2 * Theme.horizontalPageMargin
-                    wrapMode: Text.Wrap
-                    color: Theme.highlightColor
-                    text: qsTr("Preparing %1").arg(page.missingText)
-                }
-
-                Button {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    text: qsTr("Continue")
-                    onClicked: bridge.download_models()
-                }
+                mode: "text"
+                fromLang: page.fromCode
+                toLang: page.toCode
+                heading: qsTr("Prepare text translation")
+                explanation: qsTr("Download the translation components for this language direction. No speech components are needed.")
             }
 
             Label {
@@ -221,87 +193,95 @@ Page {
                 text: qsTr("Type the text and translate it without a voice recording.")
             }
 
-            ComboBox {
-                id: comboFrom
-                width: parent.width
-                label: qsTr("From")
-                menu: ContextMenu {
-                    Repeater {
-                        model: page.langs
-                        MenuItem { text: modelData.name }
-                    }
-                }
-                onCurrentIndexChanged: page.fromChanged(currentIndex)
-            }
-
-            ComboBox {
-                id: comboTo
-                width: parent.width
-                label: qsTr("To")
-                menu: ContextMenu {
-                    Repeater {
-                        model: page.langs
-                        MenuItem { text: modelData.name }
-                    }
-                }
-                onCurrentIndexChanged: page.toChanged(currentIndex)
-            }
-
-            IconButton {
-                anchors.horizontalCenter: parent.horizontalCenter
-                icon.source: "image://theme/icon-m-refresh"
-                onClicked: page.swap()
-            }
-
             Item {
-                id: inputBox
-                width: parent.width
-                height: input.height
-                property int clearSize: Theme.iconSizeSmall
+                id: languageRow
 
-                TextArea {
-                    id: input
-                    anchors {
-                        left: parent.left
-                        right: parent.right
-                        // Оставляем место только под маленький крестик.
-                        rightMargin: inputBox.clearSize + 2 * Theme.paddingSmall
-                        top: parent.top
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                height: languageColumn.height
+
+                Column {
+                    id: languageColumn
+
+                    width: languageRow.width - swapButton.width - Theme.paddingSmall
+                    spacing: Theme.paddingSmall
+
+                    ComboBox {
+                        id: comboFrom
+
+                        width: parent.width
+                        label: qsTr("From")
+                        menu: ContextMenu {
+                            Repeater {
+                                model: page.langs
+                                MenuItem { text: modelData.name }
+                            }
+                        }
+                        onCurrentIndexChanged: page.fromChanged(currentIndex)
                     }
-                    label: qsTr("Text")
-                    placeholderText: qsTr("Type text here")
+
+                    ComboBox {
+                        id: comboTo
+
+                        width: parent.width
+                        label: qsTr("To")
+                        menu: ContextMenu {
+                            Repeater {
+                                model: page.langs
+                                MenuItem { text: modelData.name }
+                            }
+                        }
+                        onCurrentIndexChanged: page.toChanged(currentIndex)
+                    }
                 }
 
-                // Крестик очищает и поле ввода, и прошлый результат/ошибку.
                 IconButton {
-                    id: clearInput
-                    width: inputBox.clearSize
-                    height: inputBox.clearSize
+                    id: swapButton
+
                     anchors {
                         right: parent.right
-                        rightMargin: Theme.paddingSmall
-                        verticalCenter: input.verticalCenter
+                        verticalCenter: parent.verticalCenter
                     }
-                    icon.source: "image://theme/icon-m-clear"
-                    icon.sourceSize.width: inputBox.clearSize
-                    icon.sourceSize.height: inputBox.clearSize
-                    visible: input.text.length > 0
-                    onClicked: {
-                        input.text = ""
-                        page.copied = false
-                        if (typeof bridge !== "undefined")
-                            bridge.clear_text()
-                    }
+                    width: Theme.itemSizeMedium
+                    height: Theme.itemSizeMedium
+                    icon.source: "image://theme/icon-m-transfer"
+                    icon.color: Theme.highlightColor
+                    onClicked: page.swap()
                 }
             }
 
-            Button {
+            TextArea {
+                id: input
+
+                width: parent.width
+                label: qsTr("Text")
+                placeholderText: qsTr("Type text here")
+            }
+
+            Row {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: qsTr("Translate")
-                enabled: input.text.trim().length > 0
-                         && fromCode !== "" && fromCode !== toCode
-                         && !bridge.text_busy
-                onClicked: page.translate()
+                spacing: Theme.paddingLarge
+
+                IconButton {
+                    icon.source: "image://theme/icon-m-input-remove"
+                    icon.color: enabled ? Theme.highlightColor : Theme.secondaryColor
+                    enabled: (input.text.length > 0
+                              || ((typeof bridge !== "undefined")
+                                  && (bridge.text_result !== "" || bridge.error !== "")))
+                             && (typeof bridge === "undefined" || !bridge.text_busy)
+                    onClicked: page.clearInput()
+                }
+
+                Button {
+                    text: qsTr("Translate")
+                    enabled: input.text.trim().length > 0
+                             && fromCode !== "" && fromCode !== toCode
+                             && (typeof bridge !== "undefined")
+                             && !bridge.text_busy
+                             && !textPreparation.hasMissing
+                             && !bridge.dl_busy
+                    onClicked: page.translate()
+                }
             }
 
             Item {

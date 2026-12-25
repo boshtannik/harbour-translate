@@ -30,6 +30,9 @@ pub struct Settings {
     /// Потоков для whisper-cli (0 — по числу ядер).
     #[serde(default)]
     pub threads: u32,
+    /// Выбранная модель распознавания речи (id из каталога).
+    #[serde(default = "default_stt_model")]
+    pub stt_model: String,
 }
 
 fn default_lang_a() -> String {
@@ -37,6 +40,9 @@ fn default_lang_a() -> String {
 }
 fn default_lang_b() -> String {
     "en".into()
+}
+fn default_stt_model() -> String {
+    catalog::WHISPER_SMALL.id.to_string()
 }
 
 impl Default for Settings {
@@ -46,6 +52,7 @@ impl Default for Settings {
             lang_a: a,
             lang_b: b,
             threads: 0,
+            stt_model: default_stt_model(),
         }
     }
 }
@@ -124,7 +131,7 @@ pub struct InstalledModel {
 impl InstalledModel {
     /// Человеческий тип набора: распознавание, голос или перевод.
     pub fn kind(&self) -> &'static str {
-        if self.model.id == catalog::WHISPER_SMALL.id {
+        if catalog::is_stt_model(self.model.id) {
             "speech"
         } else if self.model.is_voice() {
             "voice"
@@ -137,7 +144,7 @@ impl InstalledModel {
 /// Порядок в списке настроек: сначала распознавание, затем голоса, затем
 /// переводы. Внутри группы — по языкам.
 fn installed_rank(model: &catalog::ModelFile) -> (u8, &'static str, &'static str) {
-    let kind = if model.id == catalog::WHISPER_SMALL.id {
+    let kind = if catalog::is_stt_model(model.id) {
         0
     } else if model.is_voice() {
         1
@@ -180,23 +187,23 @@ pub fn installed_models() -> Vec<InstalledModel> {
 /// Удалить **свой** каталог модели. Общие модели `harbour-opencode` не
 /// трогаем ни при каких обстоятельствах: если своего каталога нет — ошибка.
 pub fn delete_owned_model(id: &str) -> Result<(), String> {
-    let model = catalog::by_id(id).ok_or_else(|| format!("неизвестный набор: {id}"))?;
+    let model = catalog::by_id(id).ok_or_else(|| format!("unknown set: {id}"))?;
     remove_model_dir(&models_dir(), model.id)
 }
 
 /// Удалить `<root>/<id>`, не выходя за пределы `root`.
 fn remove_model_dir(root: &Path, id: &str) -> Result<(), String> {
     if id.is_empty() || id.contains('/') || id.contains('\\') || id == "." || id == ".." {
-        return Err(format!("недопустимое имя набора: {id}"));
+        return Err(format!("invalid set name: {id}"));
     }
     let dir = root.join(id);
     if dir.parent() != Some(root) {
-        return Err(format!("недопустимый путь набора: {}", dir.display()));
+        return Err(format!("invalid set path: {}", dir.display()));
     }
     let meta = match std::fs::symlink_metadata(&dir) {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(format!("набор уже удалён: {id}"));
+            return Err(format!("set already deleted: {id}"));
         }
         Err(e) => return Err(format!("{}: {e}", dir.display())),
     };
@@ -311,6 +318,12 @@ fn data_home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/tmp"))
 }
 
+/// Файл с версией RPM (обновляется при установке пакета, не требует
+/// пересборки Rust-кода при каждом изменении Release).
+pub fn version_file() -> PathBuf {
+    PathBuf::from("/usr/share/harbour-translate/version")
+}
+
 /// Каталог бинарников (whisper-cli, piper).
 pub fn libexec_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("HT_LIBEXEC") {
@@ -356,16 +369,33 @@ impl Settings {
             settings.lang_a = a;
             settings.lang_b = b;
         }
+        if catalog::stt_model(&settings.stt_model).is_none() {
+            log::warn!(
+                "settings.json: неизвестная модель распознавания {}, беру {}",
+                settings.stt_model,
+                default_stt_model()
+            );
+            settings.stt_model = default_stt_model();
+        }
         settings
     }
 
     /// Сохранить пару языков (только после проверки в каталоге).
     pub fn set_languages(&mut self, a: &str, b: &str) -> Result<(), String> {
         if !catalog::is_valid_pair(a, b) {
-            return Err(format!("неподдерживаемая пара языков: {a} — {b}"));
+            return Err(format!("unsupported language pair: {a} — {b}"));
         }
         self.lang_a = a.to_string();
         self.lang_b = b.to_string();
+        self.save()
+    }
+
+    /// Выбрать модель распознавания речи.
+    pub fn set_stt_model(&mut self, id: &str) -> Result<(), String> {
+        if catalog::stt_model(id).is_none() {
+            return Err(format!("unsupported speech recognition model: {id}"));
+        }
+        self.stt_model = id.to_string();
         self.save()
     }
 
@@ -382,7 +412,15 @@ impl Settings {
 
     /// Модели, нужные текущей паре языков ( whisper + перевод + два голоса ).
     pub fn required_models(&self) -> Vec<&'static catalog::ModelFile> {
-        catalog::models_for_pair(&self.lang_a, &self.lang_b)
+        catalog::models_for_pair_with_stt(&self.lang_a, &self.lang_b, &self.stt_model)
+    }
+
+    /// Модели только для текстового перевода выбранной пары (без STT/голосов).
+    pub fn required_text_models(&self, from: &str, to: &str) -> Vec<&'static catalog::ModelFile> {
+        if !catalog::is_valid_pair(from, to) {
+            return Vec::new();
+        }
+        catalog::models_for_text_pair(from, to)
     }
 
     /// Бинарь whisper-cli.
@@ -395,14 +433,15 @@ impl Settings {
         libexec_dir().join("piper")
     }
 
-    /// Файл многоязычной модели STT (свой или взятый из общего каталога).
+    /// Файл выбранной модели STT (свой или взятый из общего каталога).
     pub fn stt_file(&self) -> PathBuf {
-        let found = locate_model(catalog::WHISPER_SMALL.id);
+        let model = catalog::stt_model(&self.stt_model).unwrap_or(&catalog::WHISPER_SMALL);
+        let found = locate_model(model.id);
         if let Some(main) = found.as_ref().and_then(|f| f.main()) {
             return main.to_path_buf();
         }
-        let dir = models_dir().join(catalog::WHISPER_SMALL.id);
-        let name = catalog::WHISPER_SMALL
+        let dir = models_dir().join(model.id);
+        let name = model
             .main_file()
             .map(|f| f.filename)
             .unwrap_or("ggml-small.bin");
@@ -412,14 +451,14 @@ impl Settings {
     /// Каталог модели перевода для одного шага маршрута.
     pub fn mt_dir(&self, from: &str, to: &str) -> Result<PathBuf, String> {
         let model = catalog::direct_model(from, to)
-            .ok_or_else(|| format!("нет модели перевода {from} → {to}"))?;
+            .ok_or_else(|| format!("no translation model for {from} → {to}"))?;
         Ok(model_dir(model.id))
     }
 
     /// Голос piper: (каталог с бинарём, `.onnx`, `.onnx.json`).
     pub fn tts_paths(&self, lang: &str) -> Result<(PathBuf, PathBuf, PathBuf), String> {
         let voice =
-            catalog::voice_for(lang).ok_or_else(|| format!("нет голоса для языка {lang}"))?;
+            catalog::voice_for(lang).ok_or_else(|| format!("no voice for language {lang}"))?;
         if let Some(found) = locate_model(voice.id) {
             if let [onnx, json, ..] = found.files.as_slice() {
                 return Ok((self.piper_home(), onnx.clone(), json.clone()));
@@ -510,6 +549,7 @@ mod tests {
             bytes: 1,
         };
         assert_eq!(item(&catalog::WHISPER_SMALL).kind(), "speech");
+        assert_eq!(item(&catalog::WHISPER_TINY_Q5).kind(), "speech");
         assert_eq!(item(&catalog::PIPER_RU_IRINA).kind(), "voice");
         assert_eq!(item(&catalog::OPUS_MT_RU_EN).kind(), "translation");
     }

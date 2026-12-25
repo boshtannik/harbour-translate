@@ -5,7 +5,7 @@ The leaf outline is the same one used by harbour-opencode / harbour-glas /
 harbour-georeminder; only the glyph changes. The gradient palette is picked
 by --seed from the shared set of pairs.
 
-    python3 tools/gen-icon.py --final --glyph bubble_swap --seed 7
+    python3 tools/gen-icon.py --final
     python3 tools/gen-icon.py --drafts
 
 Drafts get unique icon names so lipstick's icon cache can't mix them up.
@@ -35,8 +35,9 @@ PALETTES = [
 ]
 
 GLYPHS = (
-    "bubble_swap", "two_bubbles", "mic_bubble", "bubble_lang",
-    "swap_arrows", "mic_swap", "bubble_waves", "two_mics", "bubble_arrow",
+    "two_bubbles_lang", "bubble_swap", "two_bubbles", "mic_bubble",
+    "bubble_lang", "swap_arrows", "mic_swap", "bubble_waves", "two_mics",
+    "bubble_arrow",
 )
 
 DRAFTS = [
@@ -237,6 +238,48 @@ def glyph_bubble_lang(draw, s, accent):
     arrow(draw, s * 0.41, s * 0.39, s * 0.59, s * 0.39, accent, w, s * 0.028)
 
 
+def glyph_two_bubbles_lang(draw, s, accent):
+    """Classic translator glyph: two speech bubbles with «A» and «文»."""
+    back = "#efe5ff"
+    draw.rounded_rectangle(
+        [s * 0.44, s * 0.17, s * 0.84, s * 0.54],
+        radius=s * 0.095,
+        fill=back,
+    )
+    draw.polygon(
+        [(s * 0.64, s * 0.53), (s * 0.76, s * 0.65), (s * 0.55, s * 0.53)],
+        fill=back,
+    )
+    cjk = next((p for p in CJK_FONT_CANDIDATES if Path(p).exists()), None)
+    if cjk:
+        draw.text(
+            (s * 0.635, s * 0.36),
+            "文",
+            font=ImageFont.truetype(cjk, int(s * 0.205)),
+            fill="#6d28d9",
+            anchor="mm",
+        )
+
+    draw.rounded_rectangle(
+        [s * 0.14, s * 0.31, s * 0.60, s * 0.66],
+        radius=s * 0.10,
+        fill="white",
+    )
+    draw.polygon(
+        [(s * 0.26, s * 0.65), (s * 0.18, s * 0.79), (s * 0.41, s * 0.65)],
+        fill="white",
+    )
+    latin = next((p for p in FONT_CANDIDATES if Path(p).exists()), None)
+    if latin:
+        draw.text(
+            (s * 0.365, s * 0.49),
+            "A",
+            font=ImageFont.truetype(latin, int(s * 0.24)),
+            fill="#4f46e5",
+            anchor="mm",
+        )
+
+
 def glyph_swap_arrows(draw, s, accent):
     """Bold two-way arrow alone — no bubble, no text."""
     w = max(4, int(s * 0.048))
@@ -321,6 +364,7 @@ def glyph_bubble_arrow(draw, s, accent):
 
 
 DRAWERS = {
+    "two_bubbles_lang": glyph_two_bubbles_lang,
     "bubble_swap": glyph_bubble_swap,
     "two_bubbles": glyph_two_bubbles,
     "mic_bubble": glyph_mic_bubble,
@@ -383,8 +427,8 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--final", action="store_true", help="write the shipping icon")
     parser.add_argument("--drafts", action="store_true", help="write preview variants")
-    parser.add_argument("--glyph", choices=GLYPHS, default="bubble_swap")
-    parser.add_argument("--seed", type=int, default=7)
+    parser.add_argument("--glyph", choices=GLYPHS, default="two_bubbles_lang")
+    parser.add_argument("--seed", type=int, default=6)
     args = parser.parse_args()
     if not args.final and not args.drafts:
         parser.error("pass --final or --drafts")

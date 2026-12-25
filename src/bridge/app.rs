@@ -100,6 +100,10 @@ pub struct AppBridge {
     dl_label: qt_property!(QString; NOTIFY dl_label_changed),
     dl_label_changed: qt_signal!(),
 
+    /// Прогресс подготовки 0..100 (для полосы прогресса).
+    dl_percent: qt_property!(u32; NOTIFY dl_percent_changed),
+    dl_percent_changed: qt_signal!(),
+
     /// Настройки (только языки и число потоков).
     settings: Settings,
     /// Все диалоги: активный + сохранённые.
@@ -145,8 +149,20 @@ pub struct AppBridge {
     history_messages: qt_method!(fn(&self, id: QString) -> QString),
     /// Скачанные наборы (JSON): что можно удалить и сколько места они занимают.
     model_sets: qt_method!(fn(&self) -> QString),
+    /// Все доступные модели распознавания речи и состояние каждой.
+    stt_options: qt_method!(fn(&self) -> QString),
+    /// Выбрать модель распознавания речи.
+    set_stt_model: qt_method!(fn(&mut self, id: QString) -> bool),
     /// Удалить свой набор моделей (общие наборы только читаются).
     delete_model: qt_method!(fn(&mut self, id: QString)),
+    /// Чего не хватает текущей паре (JSON, сгруппировано по наборам).
+    missing_components: qt_method!(fn(&self) -> QString),
+    /// Чего не хватает для текстового перевода выбранной пары (только MT).
+    missing_components_text: qt_method!(fn(&self, from: QString, to: QString) -> QString),
+    /// Скачать только компоненты текстового перевода выбранной пары.
+    download_models_text: qt_method!(fn(&mut self, from: QString, to: QString)),
+    /// Поиск по истории (название, языки, текст сообщений).
+    search_history: qt_method!(fn(&self, query: QString) -> QString),
     missing_models: qt_method!(fn(&mut self) -> QString),
     missing_size: qt_method!(fn(&self) -> QString),
     download_models: qt_method!(fn(&mut self)),
@@ -172,7 +188,7 @@ impl Default for AppBridge {
             lang_b: QString::from(settings.lang_b.clone()),
             languages: QString::from(languages_json()),
             languages_changed: Default::default(),
-            version: QString::from(build_version()),
+            version: QString::from(build_version().as_str()),
             messages: QString::default(),
             messages_changed: Default::default(),
             history: QString::default(),
@@ -199,6 +215,8 @@ impl Default for AppBridge {
             dl_busy_changed: Default::default(),
             dl_label: QString::default(),
             dl_label_changed: Default::default(),
+            dl_percent: 0,
+            dl_percent_changed: Default::default(),
             settings,
             chat,
             recorder: Recorder::default(),
@@ -225,7 +243,13 @@ impl Default for AppBridge {
             clear_history: Default::default(),
             history_messages: Default::default(),
             model_sets: Default::default(),
+            stt_options: Default::default(),
+            set_stt_model: Default::default(),
             delete_model: Default::default(),
+            missing_components: Default::default(),
+            missing_components_text: Default::default(),
+            download_models_text: Default::default(),
+            search_history: Default::default(),
             missing_models: Default::default(),
             missing_size: Default::default(),
             download_models: Default::default(),
@@ -544,7 +568,72 @@ impl AppBridge {
 
     /// Скачанные наборы: тип, языки, размер и признак «наш/общий».
     fn model_sets(&self) -> QString {
-        QString::from(model_sets_json())
+        QString::from(model_sets_json(&self.settings))
+    }
+
+    /// Все доступные модели распознавания речи и их состояние.
+    fn stt_options(&self) -> QString {
+        QString::from(stt_options_json(&self.settings))
+    }
+
+    /// Выбрать модель распознавания речи. Если она ещё не скачана, экран
+    /// подготовки сам предложит скачать её для текущей пары.
+    fn set_stt_model(&mut self, id: QString) -> bool {
+        let id = id.to_string();
+        if catalog::stt_model(&id).is_none() {
+            self.set_error("Unknown speech recognition model");
+            return false;
+        }
+        if self.settings.stt_model == id {
+            return true;
+        }
+        if let Err(e) = self.settings.set_stt_model(&id) {
+            self.set_error(&e);
+            return false;
+        }
+        self.reset_worker();
+        self.recording_lang.clear();
+        self.pending_speech = None;
+        self.tts_busy = false;
+        self.tts_busy_changed();
+        self.speaking_id = QString::default();
+        self.speaking_id_changed();
+        self.text_busy = false;
+        self.text_busy_changed();
+        self.set_error("");
+        self.set_status(STATUS_IDLE);
+        self.set_stage("idle");
+        let _ = self.missing_models();
+        // Даже если needs_setup уже был true (меняли одну нескачанную модель
+        // на другую), экраны подготовки должны перечитать список.
+        self.needs_setup_changed();
+        log::info!("bridge: stt_model → {id}");
+        true
+    }
+
+    /// Недостающие компоненты текущей пары (для блока подготовки).
+    fn missing_components(&self) -> QString {
+        let models = self.settings.required_models();
+        QString::from(pending_components_json(&models))
+    }
+
+    /// Недостающие компоненты только для текстового перевода пары.
+    fn missing_components_text(&self, from: QString, to: QString) -> QString {
+        let models = self
+            .settings
+            .required_text_models(&from.to_string(), &to.to_string());
+        QString::from(pending_components_json(&models))
+    }
+
+    /// Скачать компоненты текстового перевода пары (без STT и голосов).
+    fn download_models_text(&mut self, from: QString, to: QString) {
+        let models = self
+            .settings
+            .required_text_models(&from.to_string(), &to.to_string());
+        if models.is_empty() || crate::models::pending(&models).is_empty() {
+            return;
+        }
+        self.start_download(models);
     }
 
     /// Удалить свой набор моделей. Общий каталог `harbour-opencode` не
@@ -567,12 +656,20 @@ impl AppBridge {
                 self.set_status(STATUS_IDLE);
                 self.set_stage("idle");
                 let _ = self.missing_models();
+                self.needs_setup_changed();
             }
             Err(e) => {
                 log::warn!("bridge: не удалось удалить набор {id}: {e}");
                 self.set_error(&e);
             }
         }
+    }
+
+    /// Поиск по истории: название, языки, текст сообщений.
+    fn search_history(&self, query: QString) -> QString {
+        let summaries = self.chat.search_summaries(&query.to_string());
+        let json = serde_json::to_string(&summaries).unwrap_or_else(|_| "[]".into());
+        QString::from(json)
     }
 
     /// Сообщения выбранной сессии из History (read-only).
@@ -605,7 +702,7 @@ impl AppBridge {
         if bytes == 0 {
             return QString::default();
         }
-        QString::from(format!("{} МБ", bytes / 1_000_000))
+        QString::from(format!("{} MB", bytes / 1_000_000))
     }
 
     /// Подготовить приложение к первой фразе.
@@ -702,7 +799,7 @@ impl AppBridge {
     /// завершения. Возвращает `true`, когда можно запускать синтез сразу.
     fn ensure_speech_models(&mut self, lang: &str, pending: PendingSpeech) -> bool {
         let Some(voice) = catalog::voice_for(lang) else {
-            self.set_error(&format!("нет голоса для языка {lang}"));
+            self.set_error(&format!("No voice for language {lang}"));
             return false;
         };
         if !self.engines_present() {
@@ -711,13 +808,9 @@ impl AppBridge {
             return false;
         }
 
-        // Worker собирает общий конвейер только когда на месте вся пара,
-        // поэтому докачиваем не только голос, но и остальные файлы пары.
-        // Если не хватает лишь голоса, список будет из одного набора.
-        let mut models = self.settings.required_models();
-        if !models.iter().any(|m| m.id == voice.id) {
-            models.push(voice);
-        }
+        // Для озвучки нужен только голос этого языка, а не вся пара: не
+        // заставляем скачивать whisper/перевод из-за одной кнопки динамика.
+        let models = vec![voice];
         if crate::models::pending(&models).is_empty() {
             return true;
         }
@@ -763,6 +856,7 @@ impl AppBridge {
         self.set_error("");
         self.dl_busy = true;
         self.dl_busy_changed();
+        self.set_dl_percent(0);
         self.set_dl_label("…");
         true
     }
@@ -824,8 +918,9 @@ impl AppBridge {
                 } else {
                     0
                 };
+                self.set_dl_percent(percent as u32);
                 let progress = format!(
-                    "{}% ({}/{} МБ)",
+                    "{}% ({}/{} MB)",
                     percent,
                     done / 1_000_000,
                     total / 1_000_000
@@ -843,6 +938,7 @@ impl AppBridge {
                 log::info!("bridge: подготовка завершена");
                 self.dl_busy = false;
                 self.dl_busy_changed();
+                self.set_dl_percent(0);
                 self.set_dl_label("");
                 let _ = self.missing_models();
                 self.set_status(STATUS_IDLE);
@@ -892,6 +988,7 @@ impl AppBridge {
                 self.text_busy_changed();
                 self.dl_busy = false;
                 self.dl_busy_changed();
+                self.set_dl_percent(0);
                 self.set_error(&user_error);
                 self.set_status(STATUS_ERROR);
                 self.set_stage("idle");
@@ -932,6 +1029,7 @@ impl AppBridge {
         self.pending_speech = None;
         self.dl_busy = false;
         self.dl_busy_changed();
+        self.set_dl_percent(0);
     }
 
     /// Опубликовать сообщения и список диалогов в QML.
@@ -982,10 +1080,9 @@ impl AppBridge {
     /// шаг, только если движков действительно нет на диске.
     fn package_error(&self) -> String {
         if self.engines_present() {
-            "Не удалось запустить движок. Повторите попытку; если не поможет — перезапустите приложение."
-                .to_string()
+            "Could not start the engine. Try again; if it still fails, restart the app.".to_string()
         } else {
-            "Не хватает файлов приложения. Перезапустите его; если не поможет — переустановите."
+            "App files are missing. Restart the app; if that does not help, reinstall it."
                 .to_string()
         }
     }
@@ -998,7 +1095,7 @@ impl AppBridge {
         let loader_error = error.contains("error while loading shared libraries")
             || error.contains("cannot open shared object file");
         if loader_error {
-            return "Не удалось запустить движок. Повторите действие; если не поможет — перезапустите приложение."
+            return "Could not start the engine. Try again; if it still fails, restart the app."
                 .to_string();
         }
 
@@ -1013,7 +1110,7 @@ impl AppBridge {
                 // Это не модель, которую можно докачать, а файл из RPM.
                 self.package_error()
             } else {
-                "Не хватает файлов для работы. Нажмите «Продолжить», чтобы скачать их.".to_string()
+                "Required offline components are missing. Download them to continue.".to_string()
             }
         } else {
             error.to_string()
@@ -1059,16 +1156,34 @@ impl AppBridge {
             self.dl_label_changed();
         }
     }
+
+    fn set_dl_percent(&mut self, value: u32) {
+        if self.dl_percent != value {
+            self.dl_percent = value;
+            self.dl_percent_changed();
+        }
+    }
 }
 
-/// Версия, вшитая при сборке. RPM-сборка передаёт `HT_BUILD_VERSION`
-/// (`1.0.1-4`); при обычном `cargo build` остаётся версия из `Cargo.toml`.
-fn build_version() -> &'static str {
-    option_env!("HT_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+/// Версия RPM читается из установленного файла `/usr/share/.../version`.
+/// При обычном `cargo build` остаётся версия из `Cargo.toml`.
+fn build_version() -> String {
+    if let Ok(text) = std::fs::read_to_string(settings::version_file()) {
+        let text = text.trim();
+        if !text.is_empty() {
+            return text.to_string();
+        }
+    }
+    env!("CARGO_PKG_VERSION").to_string()
 }
 
 /// JSON со скачанными наборами для страницы настроек.
-fn model_sets_json() -> String {
+fn model_sets_json(settings: &Settings) -> String {
+    let needed: Vec<&'static str> = settings
+        .required_models()
+        .iter()
+        .map(|model| model.id)
+        .collect();
     let items: Vec<serde_json::Value> = settings::installed_models()
         .into_iter()
         .map(|item| {
@@ -1085,6 +1200,75 @@ fn model_sets_json() -> String {
                 "owned": item.owned,
                 "shared": !item.owned,
                 "complete": item.complete,
+                "needed": needed.contains(&model.id),
+            })
+        })
+        .collect();
+    serde_json::to_string(&items).unwrap_or_else(|_| "[]".into())
+}
+
+/// JSON со всеми моделями распознавания речи для Settings.
+fn stt_options_json(settings: &Settings) -> String {
+    let installed = settings::installed_models();
+    let items: Vec<serde_json::Value> = catalog::STT_MODELS
+        .iter()
+        .map(|model| {
+            let found = installed.iter().find(|item| item.model.id == model.id);
+            let owned = found.map(|item| item.owned).unwrap_or(false);
+            let complete = found.map(|item| item.complete).unwrap_or(false);
+            let shared = found.map(|item| !item.owned).unwrap_or(false);
+            let present = found.is_some();
+            let bytes = found
+                .map(|item| item.bytes)
+                .unwrap_or_else(|| model.bytes());
+            serde_json::json!({
+                "id": model.id,
+                "title": model.title,
+                "size": bytes,
+                "present": present,
+                "complete": complete,
+                "owned": owned,
+                "shared": shared,
+                "selected": settings.stt_model == model.id,
+            })
+        })
+        .collect();
+    serde_json::to_string(&items).unwrap_or_else(|_| "[]".into())
+}
+
+/// Человеческое название компонента для списка подготовки.
+fn component_label(model: &'static catalog::ModelFile) -> String {
+    if catalog::is_stt_model(model.id) {
+        format!("Speech recognition · {}", model.title)
+    } else if model.is_voice() {
+        format!("Voice · {}", catalog::language_name(model.from))
+    } else {
+        format!(
+            "Translation · {} → {}",
+            catalog::language_name(model.from),
+            catalog::language_name(model.to)
+        )
+    }
+}
+
+/// JSON недостающих компонентов (по наборам), в порядке каталога.
+fn pending_components_json(models: &[&'static catalog::ModelFile]) -> String {
+    let items: Vec<serde_json::Value> = crate::models::pending_sets(models)
+        .into_iter()
+        .map(|set| {
+            let model = set.model;
+            let kind = if catalog::is_stt_model(model.id) {
+                "speech"
+            } else if model.is_voice() {
+                "voice"
+            } else {
+                "translation"
+            };
+            serde_json::json!({
+                "id": model.id,
+                "kind": kind,
+                "label": component_label(model),
+                "bytes": set.bytes,
             })
         })
         .collect();

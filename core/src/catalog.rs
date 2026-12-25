@@ -347,7 +347,7 @@ pub const OPUS_MT_RU_EN: ModelFile = ModelFile {
 /// это тот же whisper, только fine-tune. Ради этого — [`SharedCopy`].
 pub const WHISPER_SMALL: ModelFile = ModelFile {
     id: "whisper-small",
-    title: "Whisper small (multilingual)",
+    title: "Whisper small (full, multilingual)",
     from: "",
     to: "",
     license: "MIT (OpenAI Whisper / whisper.cpp)",
@@ -361,6 +361,83 @@ pub const WHISPER_SMALL: ModelFile = ModelFile {
         filename: "voice-input-multilingual-244.bin",
     }],
 };
+
+/// Compact multilingual Whisper models. Quantized files are much smaller and
+/// faster to download/run on the phone while keeping the same API.
+pub const WHISPER_TINY_Q5: ModelFile = ModelFile {
+    id: "whisper-tiny-q5_1",
+    title: "Whisper tiny (fast, multilingual)",
+    from: "",
+    to: "",
+    license: "MIT (OpenAI Whisper / whisper.cpp)",
+    files: &[RemoteFile {
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin",
+        filename: "ggml-tiny-q5_1.bin",
+        bytes: 32_152_673,
+    }],
+    shared: &[],
+};
+
+pub const WHISPER_BASE_Q5: ModelFile = ModelFile {
+    id: "whisper-base-q5_1",
+    title: "Whisper base (compact, multilingual)",
+    from: "",
+    to: "",
+    license: "MIT (OpenAI Whisper / whisper.cpp)",
+    files: &[RemoteFile {
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin",
+        filename: "ggml-base-q5_1.bin",
+        bytes: 59_707_625,
+    }],
+    shared: &[],
+};
+
+pub const WHISPER_SMALL_Q5: ModelFile = ModelFile {
+    id: "whisper-small-q5_1",
+    title: "Whisper small Q5 (recommended, multilingual)",
+    from: "",
+    to: "",
+    license: "MIT (OpenAI Whisper / whisper.cpp)",
+    files: &[RemoteFile {
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
+        filename: "ggml-small-q5_1.bin",
+        bytes: 190_085_487,
+    }],
+    shared: &[],
+};
+
+pub const WHISPER_MEDIUM_Q5: ModelFile = ModelFile {
+    id: "whisper-medium-q5_0",
+    title: "Whisper medium Q5 (best quality, slower)",
+    from: "",
+    to: "",
+    license: "MIT (OpenAI Whisper / whisper.cpp)",
+    files: &[RemoteFile {
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium-q5_0.bin",
+        filename: "ggml-medium-q5_0.bin",
+        bytes: 539_212_467,
+    }],
+    shared: &[],
+};
+
+/// All selectable speech-recognition (STT) models, fastest/lightest first.
+pub const STT_MODELS: &[ModelFile] = &[
+    WHISPER_TINY_Q5,
+    WHISPER_BASE_Q5,
+    WHISPER_SMALL_Q5,
+    WHISPER_SMALL,
+    WHISPER_MEDIUM_Q5,
+];
+
+/// Look up a selectable speech-recognition model by id.
+pub fn stt_model(id: &str) -> Option<&'static ModelFile> {
+    STT_MODELS.iter().find(|model| model.id == id)
+}
+
+/// Whether `id` is one of the speech-recognition models.
+pub fn is_stt_model(id: &str) -> bool {
+    stt_model(id).is_some()
+}
 
 /// Создать описание piper-голоса из HF-пути и размеров файлов.
 macro_rules! piper_voice {
@@ -639,7 +716,11 @@ opus_tiny!(
 
 /// Все модели каталога (для `by_id` и загрузки).
 pub const ALL_MODELS: &[ModelFile] = &[
+    WHISPER_TINY_Q5,
+    WHISPER_BASE_Q5,
+    WHISPER_SMALL_Q5,
     WHISPER_SMALL,
+    WHISPER_MEDIUM_Q5,
     OPUS_MT_RU_EN,
     PIPER_EN_LESSAC,
     PIPER_RU_IRINA,
@@ -705,14 +786,14 @@ pub fn translation_route<'a>(from: &'a str, to: &'a str) -> Vec<(&'a str, &'a st
 
 /// Всё, что нужно скачать для пары языков: whisper, модели перевода и голоса
 /// обоих собеседников. Порядок детерминирован; повторы убраны по `id`.
-pub fn models_for_pair(a: &str, b: &str) -> Vec<&'static ModelFile> {
+pub fn models_for_pair_with_stt(a: &str, b: &str, stt_id: &str) -> Vec<&'static ModelFile> {
     let mut out: Vec<&'static ModelFile> = Vec::new();
     let mut push = |model: &'static ModelFile| {
         if !out.iter().any(|m| m.id == model.id) {
             out.push(model);
         }
     };
-    push(&WHISPER_SMALL);
+    push(stt_model(stt_id).unwrap_or(&WHISPER_SMALL));
     // Разговор идёт в обе стороны: нужен перевод и a → b, и b → a.
     // Раньше брался только прямой маршрут, поэтому en → ru не скачивался.
     for (from, to) in translation_route(a, b)
@@ -726,6 +807,31 @@ pub fn models_for_pair(a: &str, b: &str) -> Vec<&'static ModelFile> {
     for lang in [a, b] {
         if let Some(voice) = voice_for(lang) {
             push(voice);
+        }
+    }
+    out
+}
+
+/// Default (legacy) pair bundle using Whisper small.
+pub fn models_for_pair(a: &str, b: &str) -> Vec<&'static ModelFile> {
+    models_for_pair_with_stt(a, b, WHISPER_SMALL.id)
+}
+
+/// Models needed for typed-text translation between `a` and `b`: only the
+/// MT route models (both directions), without speech recognition or voices.
+pub fn models_for_text_pair(a: &str, b: &str) -> Vec<&'static ModelFile> {
+    let mut out: Vec<&'static ModelFile> = Vec::new();
+    let mut push = |model: &'static ModelFile| {
+        if !out.iter().any(|m| m.id == model.id) {
+            out.push(model);
+        }
+    };
+    for (from, to) in translation_route(a, b)
+        .into_iter()
+        .chain(translation_route(b, a))
+    {
+        if let Some(model) = direct_model(from, to) {
+            push(model);
         }
     }
     out
@@ -910,6 +1016,45 @@ mod tests {
         let found = OPUS_MT_RU_EN.locate(&[own, shared]).expect("shared");
         assert_eq!(found.files.len(), OPUS_MT_RU_EN.files.len());
         assert_eq!(found.dir, tmp.0.join("shared/opus-mt-ru-en"));
+    }
+
+    #[test]
+    fn speech_recognition_models_can_be_selected() {
+        assert_eq!(STT_MODELS.len(), 5);
+        assert!(is_stt_model("whisper-small"));
+        assert!(is_stt_model("whisper-tiny-q5_1"));
+        assert!(!is_stt_model("opus-mt-ru-en"));
+        for model in STT_MODELS {
+            assert_eq!(stt_model(model.id).map(|m| m.id), Some(model.id));
+            assert!(model.bytes() > 0);
+        }
+
+        let tiny = models_for_pair_with_stt("ru", "de", "whisper-tiny-q5_1");
+        let ids: Vec<&str> = tiny.iter().map(|m| m.id).collect();
+        assert!(ids.contains(&"whisper-tiny-q5_1"));
+        assert!(!ids.contains(&"whisper-small"));
+        assert!(ids.contains(&"opus-mt-ru-en"));
+        assert!(ids.contains(&"ru_RU-irina-medium"));
+    }
+
+    #[test]
+    fn text_translation_bundle_has_only_mt_models() {
+        let models = models_for_text_pair("ru", "de");
+        let ids: Vec<&str> = models.iter().map(|m| m.id).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "opus-mt-ru-en",
+                "opus-mt-tiny-en-de",
+                "opus-mt-tiny-de-en",
+                "opus-mt-tiny-en-ru"
+            ]
+        );
+        assert!(!ids.iter().any(|id| id.starts_with("whisper-")));
+        assert!(!ids
+            .iter()
+            .any(|id| id.contains("piper") || id.contains("lessac")));
+        assert!(models_for_text_pair("ru", "ru").is_empty());
     }
 
     #[test]

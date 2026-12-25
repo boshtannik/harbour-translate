@@ -238,18 +238,10 @@ fn run(settings: Settings, rx: mpsc::Receiver<Job>, events: Sender<WorkerEvent>)
             continue;
         }
 
-        // Первое задание — самое дорогое: грузим движки для текущей пары.
+        // Первое задание — самое дорогое: создаём движки один раз. Отдельные
+        // файлы проверяет команда/UI для своей пары: текстовому переводу не
+        // нужны whisper и голоса, а озвучке — модели перевода.
         if pipeline.is_none() {
-            let missing = settings.missing();
-            if !missing.is_empty() {
-                let msg = format!("missing files: {}", missing.join(", "));
-                log::error!("{msg}");
-                let _ = events.send(WorkerEvent::Failed {
-                    id: None,
-                    error: msg,
-                });
-                continue;
-            }
             let _ = events.send(WorkerEvent::Stage(Stage::Idle));
             match build_pipeline(&settings) {
                 Ok(p) => {
