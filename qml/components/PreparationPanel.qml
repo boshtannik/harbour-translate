@@ -124,14 +124,16 @@ Item {
                     Label {
                         id: bytesLabel
                         anchors.right: parent.right
-                        text: root.sizeText(modelData.bytes)
+                        visible: Number(modelData.bytes || 0) > 0
+                        text: visible ? root.sizeText(modelData.bytes) : ""
                         font.pixelSize: Theme.fontSizeSmall
                         color: Theme.secondaryColor
                     }
 
                     Label {
                         id: itemLabel
-                        width: parent.width - bytesLabel.width - Theme.paddingSmall
+                        width: parent.width - (bytesLabel.visible
+                                              ? bytesLabel.width + Theme.paddingSmall : 0)
                         wrapMode: Text.Wrap
                         text: modelData.label
                         font.pixelSize: Theme.fontSizeSmall
@@ -148,8 +150,12 @@ Item {
             Label {
                 id: totalLabel
                 anchors.right: parent.right
-                text: root.totalBytes > 0
-                      ? qsTr("Total: %1").arg(root.sizeText(root.totalBytes))
+                visible: root.components.length > 0 ? root.totalBytes > 0
+                                                    : true
+                text: root.components.length > 0
+                      ? (root.totalBytes > 0
+                         ? qsTr("Total: %1").arg(root.sizeText(root.totalBytes))
+                         : "")
                       : qsTr("Package files are missing")
                 font.pixelSize: Theme.fontSizeSmall
                 color: Theme.highlightColor

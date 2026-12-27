@@ -114,7 +114,7 @@ Page {
             state = qsTr("incomplete")
         else
             state = qsTr("downloaded")
-        return state + " · " + page.sizeText(item.size)
+        return item.size > 0 ? state + " · " + page.sizeText(item.size) : state
     }
 
     function selectStt(id) {

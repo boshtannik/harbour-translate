@@ -115,18 +115,21 @@ Models are **not** bundled in the RPM (they are hundreds of megabytes and have
 their own licenses). On first launch the app downloads only what the chosen
 pair needs, via the system `curl`:
 
-| Kind | Example | Source | Size |
-|---|---|---|---|
-| STT | `whisper-tiny-q5_1` / `base-q5_1` / `small-q5_1` / `small` / `medium-q5_0` (multilingual; selectable in Settings) | `ggerganov/whisper.cpp` | 32–539 MB |
-| MT | `opus-mt-ru-en` / `opus-mt_tiny_*` | `Helsinki-NLP` | 51–305 MB |
-| TTS | one piper voice per selected language | `rhasspy/piper-voices` | 63–77 MB |
+| Kind | Example | Source |
+|---|---|---|
+| STT | `whisper-tiny-q5_1` / `base-q5_1` / `small-q5_1` / `small` / `medium-q5_0` (multilingual; selectable in Settings) | `ggerganov/whisper.cpp` |
+| MT | `opus-mt-ru-en` / `opus-mt_tiny_*` | `Helsinki-NLP` |
+| TTS | one piper voice per selected language | `rhasspy/piper-voices` |
 
 Search order: our own `~/.local/share/harbour-translate/models/<id>/` first,
 then the `harbour-opencode` cache **read-only** (including its renamed whisper
 copy), so an already downloaded model is never fetched twice. A model counts as
 present only when all of its files are in place; downloads land in `<name>.part`
-and are renamed after the size check. `$HT_MODELS`, `$HT_SHARED_MODELS` and
-`$HT_LIBEXEC` override these paths.
+and are renamed after curl succeeds. File sizes and names are not hardcoded:
+sizes come from the server's `Content-Length` and names from the URL; catalog
+URLs are pinned to immutable upstream commits so updates cannot break an
+existing install. `$HT_MODELS`, `$HT_SHARED_MODELS` and `$HT_LIBEXEC` override
+these paths.
 
 Settings live in `~/.config/harbour-translate/settings.json` (language pair and
 thread count); conversations in `~/.config/harbour-translate/chats.json`; the

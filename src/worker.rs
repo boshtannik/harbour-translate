@@ -184,11 +184,15 @@ fn run(settings: Settings, rx: mpsc::Receiver<Job>, events: Sender<WorkerEvent>)
                 let _ = events.send(WorkerEvent::ModelsReady);
                 continue;
             }
-            // Считаем прогресс по всем файлам сразу, а не по текущему: иначе
-            // после 100% первого файла следующий начинается «с нуля» и это
-            // выглядит как повторная загрузка. Отдельно считаем наборы, чтобы
-            // показать «1/4».
-            let total_bytes = crate::models::pending_bytes(&pending);
+            // Планируем загрузку по актуальным метаданным сервера: размеры
+            // не хардкодятся в каталоге. Считаем прогресс по всем файлам
+            // сразу, а не по текущему: иначе после 100% первого файла
+            // следующий начинается «с нуля» и это выглядит как повторная
+            // загрузка. Отдельно считаем наборы, чтобы показать «1/4».
+            let infos = crate::models::probe(&pending);
+            let sizes: Vec<u64> = infos.iter().map(|info| info.bytes).collect();
+            let known_total = sizes.iter().all(|size| *size > 0);
+            let total_bytes: u64 = if known_total { sizes.iter().sum() } else { 0 };
             let mut set_ids: Vec<&'static str> = Vec::new();
             for item in &pending {
                 if !set_ids.contains(&item.model.id) {
@@ -197,34 +201,43 @@ fn run(settings: Settings, rx: mpsc::Receiver<Job>, events: Sender<WorkerEvent>)
             }
             let set_count = set_ids.len();
             let mut last = 0u64;
-            let result = crate::models::download_all(&pending, |item, done, _file_total| {
-                let set_index = set_ids
-                    .iter()
-                    .position(|id| *id == item.model.id)
-                    .map(|index| index + 1)
-                    .unwrap_or(1);
-                let item_index = pending
-                    .iter()
-                    .position(|p| {
-                        p.model.id == item.model.id && p.file.filename == item.file.filename
-                    })
-                    .unwrap_or(0);
-                let base: u64 = pending[..item_index].iter().map(|p| p.file.bytes).sum();
-                let overall_done = (base + done).min(total_bytes);
-                // Не спамим UI: событие на каждые ~1% (и на финальные 100%).
-                if overall_done != total_bytes
-                    && overall_done.saturating_sub(last) < (total_bytes / 100).max(1)
-                {
-                    return;
-                }
-                last = overall_done;
-                let _ = events.send(WorkerEvent::ModelProgress {
-                    set_index,
-                    set_count,
-                    done: overall_done,
-                    total: total_bytes,
+            let result =
+                crate::models::download_all(&pending, &infos, |item, done, _file_total| {
+                    let set_index = set_ids
+                        .iter()
+                        .position(|id| *id == item.model.id)
+                        .map(|index| index + 1)
+                        .unwrap_or(1);
+                    let item_index = pending
+                        .iter()
+                        .position(|p| p.model.id == item.model.id && p.file.url == item.file.url)
+                        .unwrap_or(0);
+                    let base: u64 = sizes[..item_index].iter().sum();
+                    let overall_done = if total_bytes > 0 {
+                        (base + done).min(total_bytes)
+                    } else {
+                        done
+                    };
+                    // Не спамим UI: событие на каждые ~1% (и на финальные 100%).
+                    let step = if total_bytes > 0 {
+                        (total_bytes / 100).max(1)
+                    } else {
+                        512 * 1024
+                    };
+                    if total_bytes > 0
+                        && overall_done != total_bytes
+                        && overall_done.saturating_sub(last) < step
+                    {
+                        return;
+                    }
+                    last = overall_done;
+                    let _ = events.send(WorkerEvent::ModelProgress {
+                        set_index,
+                        set_count,
+                        done: overall_done,
+                        total: total_bytes,
+                    });
                 });
-            });
             match result {
                 Ok(()) => {
                     log::info!("worker: нужные файлы скачаны");

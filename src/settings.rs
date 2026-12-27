@@ -441,11 +441,10 @@ impl Settings {
             return main.to_path_buf();
         }
         let dir = models_dir().join(model.id);
-        let name = model
-            .main_file()
-            .map(|f| f.filename)
-            .unwrap_or("ggml-small.bin");
-        dir.join(name)
+        match model.main_file() {
+            Some(file) => dir.join(file.filename()),
+            None => dir,
+        }
     }
 
     /// Каталог модели перевода для одного шага маршрута.
@@ -464,19 +463,20 @@ impl Settings {
                 return Ok((self.piper_home(), onnx.clone(), json.clone()));
             }
         }
-        // Голоса нет — путь, куда его надо скачать (для сообщения).
+        // Голоса нет — путь, куда его надо скачать (для сообщения). Имена
+        // файлов выводятся из URL каталога, а не хардкодятся отдельно.
         let dir = models_dir().join(voice.id);
-        let onnx_name = voice
-            .main_file()
-            .map(|f| f.filename.to_string())
-            .unwrap_or_else(|| format!("{}.onnx", voice.id));
-        let onnx = dir.join(onnx_name);
-        let mut json_name = onnx
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| format!("{}.onnx", voice.id));
-        json_name.push_str(".json");
-        Ok((self.piper_home(), onnx, dir.join(json_name)))
+        let onnx = voice
+            .files
+            .first()
+            .map(|file| dir.join(file.filename()))
+            .ok_or_else(|| format!("voice {} has no files in catalog", voice.id))?;
+        let json = voice
+            .files
+            .get(1)
+            .map(|file| dir.join(file.filename()))
+            .ok_or_else(|| format!("voice {} has no config in catalog", voice.id))?;
+        Ok((self.piper_home(), onnx, json))
     }
 
     /// Чего не хватает для работы (человеческие имена файлов). Пусто — всё есть.
@@ -496,7 +496,7 @@ impl Settings {
             }
             let dir = models_dir().join(model.id);
             for file in model.files {
-                let path = dir.join(file.filename);
+                let path = dir.join(file.filename());
                 if !path.exists() {
                     out.push(path.display().to_string());
                 }

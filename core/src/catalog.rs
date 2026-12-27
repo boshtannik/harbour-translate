@@ -5,6 +5,19 @@
 //! `~/.local/share/harbour-translate/models/<id>/`, но если такая же модель уже
 //! есть в `harbour-opencode` — берём её оттуда и не качаем второй раз.
 //!
+//! **Ссылки на Hugging Face закреплены на коммите (`resolve/<sha>/`), а не на
+//! ветке `main`.** Ветка `main` у апстримов меняется: `rhasspy/piper-voices`
+//! переобучает и заменяет голоса (7.12.2026 переобучен `ru_RU-irina`,
+//! 20–24.12.2026 — `el`, `fr`, `es`), а новые голоса (piper 1.5.0 с
+//! многокодовыми фонемами) роняют встроенный piper 1.2.0. Тест
+//! `catalog_urls_are_pinned_to_revisions` не даст вернуть `main`.
+//!
+//! В каталоге **нет захардкоженных размеров и имён файлов**: только URL.
+//! Размер берётся из ответа сервера (Content-Length), имя для локального
+//! пути — из URL. Поэтому даже если источник поменяет файл, приложение не
+//! сравнит его с устаревшей константой. При обновлении ревизии проверяйте
+//! совместимость голосов с piper 1.2.0.
+//!
 //! Языки **не заданы парой в коде**: `supported_languages()` — это список
 //! языков, для которых есть голос и маршрут перевода. Пользователь выбирает
 //! любые два; `translation_route()` строит цепочку (при необходимости через
@@ -93,14 +106,29 @@ pub fn is_valid_pair(a: &str, b: &str) -> bool {
 }
 
 /// Файл модели, который надо скачать.
+///
+/// В каталоге хранится **только URL**: размер и имя файла не хардкодятся.
+/// Актуальный размер узнаётся у сервера при скачивании (Content-Length), а
+/// имя для локального пути выводится из URL (на HF совпадает с именем в
+/// `Content-Disposition`). URL закреплены на коммитах апстрима, чтобы
+/// содержимое не менялось под ногами.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RemoteFile {
     /// Откуда качать.
     pub url: &'static str,
-    /// Имя файла в каталоге модели.
-    pub filename: &'static str,
-    /// Размер в байтах (для прогресса и «скачать 297 МБ»).
-    pub bytes: u64,
+}
+
+impl RemoteFile {
+    /// Имя файла для локального каталога — последний сегмент пути URL
+    /// (без query и fragment).
+    pub fn filename(&self) -> &'static str {
+        let path = self
+            .url
+            .split(|c| c == '?' || c == '#')
+            .next()
+            .unwrap_or(self.url);
+        path.rsplit('/').next().unwrap_or(path)
+    }
 }
 
 /// Те же по назначению файлы, но под чужими именами.
@@ -136,16 +164,6 @@ pub struct ModelFile {
 }
 
 impl ModelFile {
-    /// Суммарный размер модели в байтах.
-    pub fn bytes(&self) -> u64 {
-        self.files.iter().map(|f| f.bytes).sum()
-    }
-
-    /// Суммарный размер модели в мегабайтах (для UI «скачать 297 МБ»).
-    pub fn size_mb(&self) -> u64 {
-        (self.bytes() / 1_000_000).max(1)
-    }
-
     /// Это голос для озвучки, а не модель перевода/распознавания.
     ///
     /// У piper-голоса совпадают языки источника и цели (`ru_RU-irina`),
@@ -162,7 +180,7 @@ impl ModelFile {
 
     /// Все файлы модели лежат в `dir`.
     pub fn is_complete_in(&self, dir: &Path) -> bool {
-        self.files.iter().all(|f| dir.join(f.filename).is_file())
+        self.files.iter().all(|f| dir.join(f.filename()).is_file())
     }
 
     /// Найти модель в каталогах-кандидатах.
@@ -177,7 +195,7 @@ impl ModelFile {
             if self.is_complete_in(&dir) {
                 return Some(ModelLocation {
                     dir: dir.clone(),
-                    files: self.files.iter().map(|f| dir.join(f.filename)).collect(),
+                    files: self.files.iter().map(|f| dir.join(f.filename())).collect(),
                 });
             }
         }
@@ -193,10 +211,10 @@ impl ModelFile {
                     .files
                     .iter()
                     .map(|f| {
-                        if Some(f.filename) == self.main_file().map(|m| m.filename) {
+                        if Some(f.filename()) == self.main_file().map(|m| m.filename()) {
                             dir.join(copy.filename)
                         } else {
-                            dir.join(f.filename)
+                            dir.join(f.filename())
                         }
                     })
                     .collect();
@@ -229,11 +247,12 @@ impl ModelLocation {
 /// Создать описание компактной OPUS-MT модели из HF-слага.
 ///
 /// У всех `opus-mt_tiny_*` в апстриме лежит `model.safetensors`, config и
-/// три файла токенизатора. Размеры выписаны явно: они нужны для прогресса
-/// первого запуска и для проверки недокачанных файлов.
+/// три файла токенизатора. `$rev` — закреплённый коммит репозитория на
+/// Hugging Face (не `main`, см. шапку модуля); размеры файлов не храним —
+/// их сообщает сервер при скачивании.
 macro_rules! opus_tiny {
     ($name:ident, $id:literal, $title:literal, $from:literal, $to:literal,
-     $slug:literal, $config:literal, $source:literal, $target:literal, $vocab:literal) => {
+     $slug:literal, $rev:literal) => {
         pub const $name: ModelFile = ModelFile {
             id: $id,
             title: $title,
@@ -245,46 +264,46 @@ macro_rules! opus_tiny {
                     url: concat!(
                         "https://huggingface.co/Helsinki-NLP/",
                         $slug,
-                        "/resolve/main/model.safetensors"
+                        "/resolve/",
+                        $rev,
+                        "/model.safetensors"
                     ),
-                    filename: "model.safetensors",
-                    bytes: 50_743_442,
                 },
                 RemoteFile {
                     url: concat!(
                         "https://huggingface.co/Helsinki-NLP/",
                         $slug,
-                        "/resolve/main/config.json"
+                        "/resolve/",
+                        $rev,
+                        "/config.json"
                     ),
-                    filename: "config.json",
-                    bytes: $config,
                 },
                 RemoteFile {
                     url: concat!(
                         "https://huggingface.co/Helsinki-NLP/",
                         $slug,
-                        "/resolve/main/source.spm"
+                        "/resolve/",
+                        $rev,
+                        "/source.spm"
                     ),
-                    filename: "source.spm",
-                    bytes: $source,
                 },
                 RemoteFile {
                     url: concat!(
                         "https://huggingface.co/Helsinki-NLP/",
                         $slug,
-                        "/resolve/main/target.spm"
+                        "/resolve/",
+                        $rev,
+                        "/target.spm"
                     ),
-                    filename: "target.spm",
-                    bytes: $target,
                 },
                 RemoteFile {
                     url: concat!(
                         "https://huggingface.co/Helsinki-NLP/",
                         $slug,
-                        "/resolve/main/vocab.json"
+                        "/resolve/",
+                        $rev,
+                        "/vocab.json"
                     ),
-                    filename: "vocab.json",
-                    bytes: $vocab,
                 },
             ],
             shared: &[],
@@ -299,7 +318,7 @@ macro_rules! opus_tiny {
 /// поэтому берём независимую safetensors-конвертацию той же модели
 /// (`AiratNazmiev/Helsinki-NLP-opus-mt-ru-en-model`, config совпадает
 /// побайтово с апстримом). Токенизаторы (`source.spm`, `target.spm`,
-/// `vocab.json`) — прямо из апстрима.
+/// `vocab.json`) — прямо из апстрима. Ссылки закреплены на коммитах.
 pub const OPUS_MT_RU_EN: ModelFile = ModelFile {
     id: "opus-mt-ru-en",
     title: "OPUS-MT ru → en",
@@ -308,29 +327,19 @@ pub const OPUS_MT_RU_EN: ModelFile = ModelFile {
     license: "CC-BY-4.0 (Helsinki-NLP/opus-mt-ru-en)",
     files: &[
         RemoteFile {
-            url: "https://huggingface.co/AiratNazmiev/Helsinki-NLP-opus-mt-ru-en-model/resolve/main/model.safetensors",
-            filename: "model.safetensors",
-            bytes: 304_869_976,
+            url: "https://huggingface.co/AiratNazmiev/Helsinki-NLP-opus-mt-ru-en-model/resolve/d06f6cde0445ff2fcf95307e54890277b4a7db39/model.safetensors",
         },
         RemoteFile {
-            url: "https://huggingface.co/AiratNazmiev/Helsinki-NLP-opus-mt-ru-en-model/resolve/main/config.json",
-            filename: "config.json",
-            bytes: 1_409,
+            url: "https://huggingface.co/AiratNazmiev/Helsinki-NLP-opus-mt-ru-en-model/resolve/d06f6cde0445ff2fcf95307e54890277b4a7db39/config.json",
         },
         RemoteFile {
-            url: "https://huggingface.co/Helsinki-NLP/opus-mt-ru-en/resolve/main/source.spm",
-            filename: "source.spm",
-            bytes: 1_080_169,
+            url: "https://huggingface.co/Helsinki-NLP/opus-mt-ru-en/resolve/fbd6dc73284f95536648512cc21d57f19191961a/source.spm",
         },
         RemoteFile {
-            url: "https://huggingface.co/Helsinki-NLP/opus-mt-ru-en/resolve/main/target.spm",
-            filename: "target.spm",
-            bytes: 802_781,
+            url: "https://huggingface.co/Helsinki-NLP/opus-mt-ru-en/resolve/fbd6dc73284f95536648512cc21d57f19191961a/target.spm",
         },
         RemoteFile {
-            url: "https://huggingface.co/Helsinki-NLP/opus-mt-ru-en/resolve/main/vocab.json",
-            filename: "vocab.json",
-            bytes: 2_601_758,
+            url: "https://huggingface.co/Helsinki-NLP/opus-mt-ru-en/resolve/fbd6dc73284f95536648512cc21d57f19191961a/vocab.json",
         },
     ],
     shared: &[],
@@ -352,9 +361,7 @@ pub const WHISPER_SMALL: ModelFile = ModelFile {
     to: "",
     license: "MIT (OpenAI Whisper / whisper.cpp)",
     files: &[RemoteFile {
-        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
-        filename: "ggml-small.bin",
-        bytes: 487_601_967,
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin",
     }],
     shared: &[SharedCopy {
         dir: "multilang_whisper_futo_multilingual244",
@@ -371,9 +378,7 @@ pub const WHISPER_TINY_Q5: ModelFile = ModelFile {
     to: "",
     license: "MIT (OpenAI Whisper / whisper.cpp)",
     files: &[RemoteFile {
-        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin",
-        filename: "ggml-tiny-q5_1.bin",
-        bytes: 32_152_673,
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny-q5_1.bin",
     }],
     shared: &[],
 };
@@ -385,9 +390,7 @@ pub const WHISPER_BASE_Q5: ModelFile = ModelFile {
     to: "",
     license: "MIT (OpenAI Whisper / whisper.cpp)",
     files: &[RemoteFile {
-        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin",
-        filename: "ggml-base-q5_1.bin",
-        bytes: 59_707_625,
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base-q5_1.bin",
     }],
     shared: &[],
 };
@@ -399,9 +402,7 @@ pub const WHISPER_SMALL_Q5: ModelFile = ModelFile {
     to: "",
     license: "MIT (OpenAI Whisper / whisper.cpp)",
     files: &[RemoteFile {
-        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
-        filename: "ggml-small-q5_1.bin",
-        bytes: 190_085_487,
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin",
     }],
     shared: &[],
 };
@@ -413,9 +414,7 @@ pub const WHISPER_MEDIUM_Q5: ModelFile = ModelFile {
     to: "",
     license: "MIT (OpenAI Whisper / whisper.cpp)",
     files: &[RemoteFile {
-        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium-q5_0.bin",
-        filename: "ggml-medium-q5_0.bin",
-        bytes: 539_212_467,
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-medium-q5_0.bin",
     }],
     shared: &[],
 };
@@ -439,11 +438,16 @@ pub fn is_stt_model(id: &str) -> bool {
     stt_model(id).is_some()
 }
 
-/// Создать описание piper-голоса из HF-пути и размеров файлов.
+/// Создать описание piper-голоса из HF-пути.
+///
+/// Все голоса закреплены на снимке `rhasspy/piper-voices` от 06.12.2026
+/// (`b9110752…`) — последнем до переобучения `ru_RU-irina`. Голоса,
+/// переобученные позже, собраны для piper 1.5.0 (многокодовые фонемы в
+/// `phoneme_id_map`) и роняют встроенный piper 1.2.0. Имя и размер файлов не
+/// хардкодятся: `.onnx` задаёт путь, `.onnx.json` — стандартная пара голоса.
 macro_rules! piper_voice {
     ($name:ident, $id:literal, $title:literal, $from:literal,
-     $license:literal, $path:literal, $onnx:literal, $json:literal,
-     $onnx_bytes:literal, $json_bytes:literal) => {
+     $license:literal, $path:literal, $onnx:literal) => {
         pub const $name: ModelFile = ModelFile {
             id: $id,
             title: $title,
@@ -453,23 +457,20 @@ macro_rules! piper_voice {
             files: &[
                 RemoteFile {
                     url: concat!(
-                        "https://huggingface.co/rhasspy/piper-voices/resolve/main/",
+                        "https://huggingface.co/rhasspy/piper-voices/resolve/b9110752e0ab85cfcf6fc4606b9a08df4c5c1c25/",
                         $path,
                         "/",
                         $onnx
                     ),
-                    filename: $onnx,
-                    bytes: $onnx_bytes,
                 },
                 RemoteFile {
                     url: concat!(
-                        "https://huggingface.co/rhasspy/piper-voices/resolve/main/",
+                        "https://huggingface.co/rhasspy/piper-voices/resolve/b9110752e0ab85cfcf6fc4606b9a08df4c5c1c25/",
                         $path,
                         "/",
-                        $json
+                        $onnx,
+                        ".json"
                     ),
-                    filename: $json,
-                    bytes: $json_bytes,
                 },
             ],
             shared: &[],
@@ -485,10 +486,7 @@ piper_voice!(
     "en",
     "см. MODEL_CARD голоса (Blizzard 2013, некоммерческое использование)",
     "en/en_US/lessac/medium",
-    "en_US-lessac-medium.onnx",
-    "en_US-lessac-medium.onnx.json",
-    63_201_294,
-    4_885
+    "en_US-lessac-medium.onnx"
 );
 
 // Русский голос piper (`irina/medium`, совместим с piper 1.2).
@@ -499,10 +497,7 @@ piper_voice!(
     "ru",
     "см. MODEL_CARD голоса (RHVoice, лицензия не указана)",
     "ru/ru_RU/irina/medium",
-    "ru_RU-irina-medium.onnx",
-    "ru_RU-irina-medium.onnx.json",
-    63_201_294,
-    4_765
+    "ru_RU-irina-medium.onnx"
 );
 
 // Французский голос piper (`gilles/low`, совместим с piper 1.2).
@@ -513,10 +508,7 @@ piper_voice!(
     "fr",
     "CC0 (Kaggle French single-speaker speech dataset)",
     "fr/fr_FR/gilles/low",
-    "fr_FR-gilles-low.onnx",
-    "fr_FR-gilles-low.onnx.json",
-    63_104_526,
-    4_158
+    "fr_FR-gilles-low.onnx"
 );
 
 // Немецкий голос piper. `mls/medium` совместим с piper 1.2, но говорит втрижды
@@ -529,10 +521,7 @@ piper_voice!(
     "de",
     "CC0 (Thorsten-Voice, см. MODEL_CARD голоса)",
     "de/de_DE/thorsten/high",
-    "de_DE-thorsten-high.onnx",
-    "de_DE-thorsten-high.onnx.json",
-    113_895_201,
-    4_875
+    "de_DE-thorsten-high.onnx"
 );
 
 // Испанский голос piper. `mls_10246/low` растягивает фразу до ~12 с;
@@ -544,10 +533,7 @@ piper_voice!(
     "es",
     "Public domain (carlfm01/my-speech-datasets)",
     "es/es_ES/carlfm/x_low",
-    "es_ES-carlfm-x_low.onnx",
-    "es_ES-carlfm-x_low.onnx.json",
-    28_130_791,
-    4_159
+    "es_ES-carlfm-x_low.onnx"
 );
 
 // Голландский голос piper (`mls/medium` — без дифтонгов в phoneme_id_map).
@@ -558,10 +544,7 @@ piper_voice!(
     "nl",
     "CC-BY-4.0 (OpenSLR 94)",
     "nl/nl_NL/mls/medium",
-    "nl_NL-mls-medium.onnx",
-    "nl_NL-mls-medium.onnx.json",
-    76_584_246,
-    5_856
+    "nl_NL-mls-medium.onnx"
 );
 
 // Греческий голос piper (`rapunzelina/medium`).
@@ -572,10 +555,7 @@ piper_voice!(
     "el",
     "CC0 (Greek single-speaker speech dataset)",
     "el/el_GR/rapunzelina/medium",
-    "el_GR-rapunzelina-medium.onnx",
-    "el_GR-rapunzelina-medium.onnx.json",
-    62_950_044,
-    4_973
+    "el_GR-rapunzelina-medium.onnx"
 );
 
 // Компактные модели перевода. Прямое направление используется, если есть;
@@ -588,10 +568,7 @@ opus_tiny!(
     "en",
     "fr",
     "opus-mt_tiny_eng-fra",
-    963,
-    817_703,
-    817_703,
-    792_468
+    "76f52e3bfce7d580e49dc69508c6c06c9c8fc562"
 );
 opus_tiny!(
     OPUS_MT_TINY_FR_EN,
@@ -600,10 +577,7 @@ opus_tiny!(
     "fr",
     "en",
     "opus-mt_tiny_fra-eng",
-    957,
-    817_787,
-    817_787,
-    792_743
+    "2e635daccd920c96ead1e72aa7601595022317ee"
 );
 opus_tiny!(
     OPUS_MT_TINY_EN_RU,
@@ -612,10 +586,7 @@ opus_tiny!(
     "en",
     "ru",
     "opus-mt_tiny_eng-rus",
-    957,
-    956_510,
-    956_510,
-    1_457_584
+    "3172938c8acb3f54ab522db1aaca1f12bf168322"
 );
 opus_tiny!(
     OPUS_MT_TINY_DE_EN,
@@ -624,10 +595,7 @@ opus_tiny!(
     "de",
     "en",
     "opus-mt_tiny_deu-eng",
-    957,
-    813_654,
-    813_654,
-    774_615
+    "d120fdfccd7ba4fadabdc8aba72b86acd473e2b2"
 );
 opus_tiny!(
     OPUS_MT_TINY_EN_DE,
@@ -636,10 +604,7 @@ opus_tiny!(
     "en",
     "de",
     "opus-mt_tiny_eng-deu",
-    957,
-    813_372,
-    813_372,
-    774_215
+    "e17f484673f8c5a3e665b8f9e62ef69d0358b67d"
 );
 opus_tiny!(
     OPUS_MT_TINY_ES_EN,
@@ -648,10 +613,7 @@ opus_tiny!(
     "es",
     "en",
     "opus-mt_tiny_spa-eng",
-    957,
-    819_359,
-    819_359,
-    788_609
+    "ca15fbd0a8412a473b95e010ad54429a7a34a7ba"
 );
 opus_tiny!(
     OPUS_MT_TINY_EN_ES,
@@ -660,10 +622,7 @@ opus_tiny!(
     "en",
     "es",
     "opus-mt_tiny_eng-spa",
-    957,
-    819_637,
-    819_637,
-    788_996
+    "691fd47381a57d0de256a0e0b201bd83d1f48ba0"
 );
 opus_tiny!(
     OPUS_MT_TINY_NL_EN,
@@ -672,10 +631,7 @@ opus_tiny!(
     "nl",
     "en",
     "opus-mt_tiny_nld-eng",
-    957,
-    810_940,
-    810_940,
-    765_325
+    "1d00eacd4a5d93382a60444a4c0f0d2ab46c9ddc"
 );
 opus_tiny!(
     OPUS_MT_TINY_EN_NL,
@@ -684,10 +640,7 @@ opus_tiny!(
     "en",
     "nl",
     "opus-mt_tiny_eng-nld",
-    957,
-    810_466,
-    810_466,
-    764_526
+    "c3303dc1c7a7aa1e622579013b5982dd87af53f0"
 );
 opus_tiny!(
     OPUS_MT_TINY_EL_EN,
@@ -696,10 +649,7 @@ opus_tiny!(
     "el",
     "en",
     "opus-mt_tiny_ell-eng",
-    957,
-    930_710,
-    930_710,
-    1_370_651
+    "beff0d92479a72deff22f722ab28efa81d2ac8a9"
 );
 opus_tiny!(
     OPUS_MT_TINY_EN_EL,
@@ -708,10 +658,7 @@ opus_tiny!(
     "en",
     "el",
     "opus-mt_tiny_eng-ell",
-    957,
-    931_038,
-    931_038,
-    1_371_577
+    "b32272cc8b550c78e77948c2621c06b84f382a82"
 );
 
 /// Все модели каталога (для `by_id` и загрузки).
@@ -741,11 +688,6 @@ pub const ALL_MODELS: &[ModelFile] = &[
     OPUS_MT_TINY_EL_EN,
     OPUS_MT_TINY_EN_EL,
 ];
-
-/// Суммарный размер набора, МБ.
-pub fn total_mb(models: &[ModelFile]) -> u64 {
-    models.iter().map(|m| m.size_mb()).sum()
-}
 
 /// Модель каталога по идентификатору.
 pub fn by_id(id: &str) -> Option<&'static ModelFile> {
@@ -918,9 +860,65 @@ mod tests {
         for (i, model) in ALL_MODELS.iter().enumerate() {
             let main = model.main_file().expect("main file");
             assert!(main.url.starts_with("https://"), "{}: не https", model.id);
-            assert!(main.bytes > 0, "{}: нулевой размер", model.id);
+            assert!(!main.filename().is_empty(), "{}: пустое имя", model.id);
             assert!(ALL_MODELS[..i].iter().all(|m| m.id != model.id));
             assert_eq!(by_id(model.id).map(|m| m.id), Some(model.id));
+        }
+    }
+
+    #[test]
+    fn filenames_are_derived_from_urls_without_catalog_fields() {
+        assert_eq!(WHISPER_SMALL.files[0].filename(), "ggml-small.bin");
+        assert_eq!(OPUS_MT_RU_EN.files[0].filename(), "model.safetensors");
+        assert_eq!(
+            PIPER_RU_IRINA.files[0].filename(),
+            "ru_RU-irina-medium.onnx"
+        );
+        assert_eq!(
+            PIPER_RU_IRINA.files[1].filename(),
+            "ru_RU-irina-medium.onnx.json"
+        );
+        let fake = RemoteFile {
+            url: "https://example.com/dir/model.onnx?download=1#frag",
+        };
+        assert_eq!(fake.filename(), "model.onnx");
+        for model in ALL_MODELS {
+            for (i, file) in model.files.iter().enumerate() {
+                let name = file.filename();
+                assert!(!name.is_empty(), "{}[{i}]", model.id);
+                assert!(!name.contains('/'), "{}[{i}]: {name}", model.id);
+                assert!(
+                    model.files[..i].iter().all(|f| f.filename() != name),
+                    "{}: повтор имени {name}",
+                    model.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn catalog_urls_are_pinned_to_revisions() {
+        for model in ALL_MODELS {
+            for file in model.files {
+                assert!(
+                    !file.url.contains("/resolve/main/"),
+                    "{}: URL на изменяемую ветку main: {}",
+                    model.id,
+                    file.url
+                );
+                let rev = file
+                    .url
+                    .split("/resolve/")
+                    .nth(1)
+                    .and_then(|rest| rest.split('/').next())
+                    .unwrap_or("");
+                assert!(
+                    rev.len() == 40 && rev.chars().all(|c| c.is_ascii_hexdigit()),
+                    "{}: ревизия не закреплена: {}",
+                    model.id,
+                    file.url
+                );
+            }
         }
     }
 
@@ -1010,7 +1008,7 @@ mod tests {
         let own = tmp.root("own");
         let shared = tmp.root("shared");
         touch(&own.join("opus-mt-ru-en"), &["model.safetensors"]);
-        let names: Vec<&str> = OPUS_MT_RU_EN.files.iter().map(|f| f.filename).collect();
+        let names: Vec<&str> = OPUS_MT_RU_EN.files.iter().map(|f| f.filename()).collect();
         touch(&shared.join("opus-mt-ru-en"), &names);
 
         let found = OPUS_MT_RU_EN.locate(&[own, shared]).expect("shared");
@@ -1026,7 +1024,7 @@ mod tests {
         assert!(!is_stt_model("opus-mt-ru-en"));
         for model in STT_MODELS {
             assert_eq!(stt_model(model.id).map(|m| m.id), Some(model.id));
-            assert!(model.bytes() > 0);
+            assert!(model.main_file().is_some());
         }
 
         let tiny = models_for_pair_with_stt("ru", "de", "whisper-tiny-q5_1");
@@ -1055,14 +1053,5 @@ mod tests {
             .iter()
             .any(|id| id.contains("piper") || id.contains("lessac")));
         assert!(models_for_text_pair("ru", "ru").is_empty());
-    }
-
-    #[test]
-    fn total_mb_sums_models() {
-        assert_eq!(total_mb(&[WHISPER_SMALL]), WHISPER_SMALL.size_mb());
-        assert_eq!(
-            total_mb(&[WHISPER_SMALL, PIPER_FR_GILLES]),
-            WHISPER_SMALL.size_mb() + PIPER_FR_GILLES.size_mb()
-        );
     }
 }

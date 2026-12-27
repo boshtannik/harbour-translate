@@ -695,14 +695,10 @@ impl AppBridge {
         self.missing_files.clone()
     }
 
-    /// Сколько примерно данных надо скачать («372 МБ»).
+    /// Сколько данных надо скачать. Размеры динамические (их сообщает сервер
+    /// уже при старте загрузки), поэтому заранее оценку не показываем.
     fn missing_size(&self) -> QString {
-        let models = self.settings.required_models();
-        let bytes = crate::models::pending_bytes(&crate::models::pending(&models));
-        if bytes == 0 {
-            return QString::default();
-        }
-        QString::from(format!("{} MB", bytes / 1_000_000))
+        QString::default()
     }
 
     /// Подготовить приложение к первой фразе.
@@ -727,11 +723,7 @@ impl AppBridge {
             self.set_status(STATUS_ERROR);
             return;
         }
-        log::info!(
-            "bridge: download_models → {} file(s), {} MB",
-            pending.len(),
-            crate::models::pending_bytes(&pending) / 1_000_000
-        );
+        log::info!("bridge: download_models → {} file(s)", pending.len());
         let _ = self.start_download(models);
     }
 
@@ -845,11 +837,7 @@ impl AppBridge {
             self.set_status(STATUS_ERROR);
             return false;
         }
-        log::info!(
-            "bridge: download → {} file(s), {} MB",
-            pending.len(),
-            crate::models::pending_bytes(&pending) / 1_000_000
-        );
+        log::info!("bridge: download → {} file(s)", pending.len());
         if let Some(worker) = self.worker.as_ref() {
             worker.send(Job::DownloadModels { models });
         }
@@ -913,23 +901,30 @@ impl AppBridge {
                 done,
                 total,
             } => {
-                let percent = if total > 0 {
-                    (done.saturating_mul(100) / total).min(100)
+                let label = if total > 0 {
+                    let percent = (done.saturating_mul(100) / total).min(100);
+                    self.set_dl_percent(percent as u32);
+                    let progress = format!(
+                        "{}% ({}/{} MB)",
+                        percent,
+                        done / 1_000_000,
+                        total / 1_000_000
+                    );
+                    if set_count > 1 {
+                        format!("{set_index}/{set_count} · {progress}")
+                    } else {
+                        progress
+                    }
                 } else {
-                    0
-                };
-                self.set_dl_percent(percent as u32);
-                let progress = format!(
-                    "{}% ({}/{} MB)",
-                    percent,
-                    done / 1_000_000,
-                    total / 1_000_000
-                );
-                // При одном наборе счётчик не нужен.
-                let label = if set_count > 1 {
-                    format!("{set_index}/{set_count} · {progress}")
-                } else {
-                    progress
+                    // Сервер не сообщил размер — показываем хотя бы объём
+                    // уже скачанного без процентов.
+                    self.set_dl_percent(0);
+                    let progress = format!("{} MB", done / 1_000_000);
+                    if set_count > 1 {
+                        format!("{set_index}/{set_count} · {progress}")
+                    } else {
+                        progress
+                    }
                 };
                 self.set_dl_label(&label);
                 self.set_status(STATUS_PROCESSING);
@@ -1218,9 +1213,7 @@ fn stt_options_json(settings: &Settings) -> String {
             let complete = found.map(|item| item.complete).unwrap_or(false);
             let shared = found.map(|item| !item.owned).unwrap_or(false);
             let present = found.is_some();
-            let bytes = found
-                .map(|item| item.bytes)
-                .unwrap_or_else(|| model.bytes());
+            let bytes = found.map(|item| item.bytes).unwrap_or(0);
             serde_json::json!({
                 "id": model.id,
                 "title": model.title,
@@ -1268,7 +1261,9 @@ fn pending_components_json(models: &[&'static catalog::ModelFile]) -> String {
                 "id": model.id,
                 "kind": kind,
                 "label": component_label(model),
-                "bytes": set.bytes,
+                // Размер узнаётся у сервера при старте загрузки, до этого
+                // в каталоге его нет.
+                "bytes": 0,
             })
         })
         .collect();
